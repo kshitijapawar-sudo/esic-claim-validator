@@ -1,0 +1,668 @@
+{% extends "layout.html" %}
+{% block title %}Rules &amp; Rates &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>Rules &amp; Rates</h1>
+  <p class="muted">
+    All rules, rate caps, and lists are loaded from <code>config/</code> files.
+    {% if is_admin %}
+      You can edit these values directly here.
+    {% else %}
+      Read-only — only the admin can change values.
+    {% endif %}
+  </p>
+</div>
+
+<div class="tabs">
+  <a class="tab {% if tab == 'esic'      %}active{% endif %}" href="?tab=esic">ESIC Rules</a>
+  <a class="tab {% if tab == 'hospitals' %}active{% endif %}" href="?tab=hospitals">Hospitals</a>
+  <a class="tab {% if tab == 'cghs_old'  %}active{% endif %}" href="?tab=cghs_old">CGHS Old</a>
+  <a class="tab {% if tab == 'cghs_new'  %}active{% endif %}" href="?tab=cghs_new">CGHS New</a>
+  <a class="tab {% if tab == 'npa'       %}active{% endif %}" href="?tab=npa">NPA Rates</a>
+  {% if is_admin %}
+  <a class="tab {% if tab == 'apikey'    %}active{% endif %}" href="?tab=apikey">API Key</a>
+  {% endif %}
+</div>
+
+{% if tab == 'esic' %}
+<form method="post" action="{{ url_for('rules_esic_save') }}" class="card">
+  <h3>Hospital Stay Rules</h3>
+  <table class="kv-table edit-table">
+    <tr><th>Max days without extension</th>
+        <td><input type="number" name="max_days_without_extension"
+                   value="{{ rules.stay.max_days_without_extension }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>Round-up partial day after (hours)</th>
+        <td><input type="number" name="round_up_partial_day_after_hours"
+                   value="{{ rules.stay.round_up_partial_day_after_hours }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>Bed charges cap (Rs/day, general)</th>
+        <td><input type="number" name="bed_cap"
+                   value="{{ rules.bed_charges.flat_cap_per_day_inr }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>ICU bed cap (Rs/day, no GST)</th>
+        <td><input type="number" name="icu_cap"
+                   value="{{ rules.bed_charges.icu_cap_per_day_inr or 4590 }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+  </table>
+
+  <h3>Doctor Visit Rules</h3>
+  <table class="kv-table edit-table">
+    <tr><th>General consultation rate (Rs/visit)</th>
+        <td><input type="number" name="gp_rate"
+                   value="{{ rules.doctor_visits.general_consultation.rate_per_visit_inr }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>General consultation max visits/day</th>
+        <td><input type="number" name="gp_max"
+                   value="{{ rules.doctor_visits.general_consultation.max_visits_per_day }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>Specialist rate (Rs/visit)</th>
+        <td><input type="number" name="sp_rate"
+                   value="{{ rules.doctor_visits.specialist_consultation.rate_per_visit_inr }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>Specialist max visits (entire stay)</th>
+        <td><input type="number" name="sp_total"
+                   value="{{ rules.doctor_visits.specialist_consultation.max_visits_total }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+  </table>
+
+  <h3>Pharmacy Rules</h3>
+  <table class="kv-table edit-table">
+    <tr><th>Antibiotic wrapper threshold (Rs)</th>
+        <td><input type="number" name="abx_threshold"
+                   value="{{ rules.pharmacy.antibiotic_wrapper_threshold_inr }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>Antibiotic wrapper rule effective from</th>
+        <td><input type="date" name="abx_effective_from"
+                   value="{{ rules.pharmacy.antibiotic_wrapper_effective_from or '2024-01-01' }}"
+                   {% if not is_admin %}disabled{% endif %}>
+            <p class="muted small" style="margin:4px 0 0 0;">Wrapper check applies only when admission date is on or after this value.</p></td></tr>
+    <tr><th>Disposable kept when unit price &gt; (Rs)</th>
+        <td><input type="number" name="disposable_keep_above"
+                   value="{{ rules.pharmacy.disposable_unit_price_keep_above_inr or 2500 }}"
+                   {% if not is_admin %}disabled{% endif %}>
+            <p class="muted small" style="margin:4px 0 0 0;">High-value disposable exception. Per-unit price strictly above this value bypasses the disposable deduction.</p></td></tr>
+    <tr><th>Blanket pharmacy deduction (%)</th>
+        <td><input type="number" name="blanket_pct"
+                   value="{{ rules.pharmacy.blanket_deduction_pct }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+    <tr><th>NPPA GST on top of ceiling (%)</th>
+        <td><input type="number" name="gst_pct"
+                   value="{{ rules.pharmacy.nppa_gst_pct }}"
+                   {% if not is_admin %}disabled{% endif %}></td></tr>
+  </table>
+
+  {% if is_admin %}
+    <button type="submit" class="btn-primary">Save ESIC Rules</button>
+  {% endif %}
+</form>
+
+<div class="card">
+  <h3>Disposable Patterns ({{ dispos.patterns|length }})</h3>
+  <p class="muted small">Any pharmacy line containing one of these (case-insensitive substring) is excluded — UNLESS the line also matches the IV-fluid allowlist below.</p>
+  {% if is_admin %}
+    <form method="post" action="{{ url_for('rules_disposables_save') }}">
+      <label class="muted small">Disposable patterns ({{ dispos.patterns|length }}) — one per line, lines containing these are deducted</label>
+      <textarea name="patterns" rows="10" class="big-textarea">{{ dispos.patterns | join('\n') }}</textarea>
+
+      <label class="muted small" style="margin-top:12px; display:block;">IV Fluid allowlist ({{ (dispos.allowed_iv_fluids or [])|length }}) — one per line, lines containing these are ALWAYS KEPT even if they also match a disposable pattern (e.g. "IV Drip Set + RL 500ml" is kept because it contains "rl")</label>
+      <textarea name="iv_allowlist" rows="6" class="big-textarea">{{ (dispos.allowed_iv_fluids or []) | join('\n') }}</textarea>
+
+      <button type="submit" class="btn-primary-small" style="margin-top:8px;">Save Disposables</button>
+    </form>
+  {% else %}
+    <h4 class="muted small">Disposable patterns</h4>
+    <ul class="pattern-list">
+      {% for p in dispos.patterns %}<li><code>{{ p }}</code></li>{% endfor %}
+    </ul>
+    <h4 class="muted small" style="margin-top:12px;">IV Fluid allowlist (always kept)</h4>
+    <ul class="pattern-list">
+      {% for p in (dispos.allowed_iv_fluids or []) %}<li><code>{{ p }}</code></li>{% endfor %}
+    </ul>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Antibiotic Patterns</h3>
+  <p class="muted small">Used to detect antibiotic lines for the wrapper rule.</p>
+  {% if is_admin %}
+    <form method="post" action="{{ url_for('rules_antibiotics_save') }}">
+      <label class="muted small">From NPPA list ({{ antibs.patterns.from_nppa_list|length }})</label>
+      <textarea name="nppa_patterns" rows="4"
+                class="big-textarea">{{ antibs.patterns.from_nppa_list | join('\n') }}</textarea>
+      <label class="muted small">Common brand &amp; IV antibiotics ({{ antibs.patterns.common_brand_and_iv_antibiotics|length }})</label>
+      <textarea name="other_patterns" rows="8"
+                class="big-textarea">{{ antibs.patterns.common_brand_and_iv_antibiotics | join('\n') }}</textarea>
+      <button type="submit" class="btn-primary-small">Save Antibiotics</button>
+    </form>
+  {% else %}
+    <p><strong>From NPPA list:</strong> {{ antibs.patterns.from_nppa_list | join(', ') }}</p>
+    <p><strong>Brand + IV:</strong> {{ antibs.patterns.common_brand_and_iv_antibiotics | join(', ') }}</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Service Charges Reference (read-only)</h3>
+  <table class="data-table">
+    <thead><tr><th>Code</th><th>Description</th><th>Unit</th><th class="num">Max Rate (Rs)</th></tr></thead>
+    <tbody>
+      {% for s in services['items'] %}
+      <tr><td><code>{{ s.code }}</code></td><td>{{ s.full_name }}</td>
+          <td>{{ s.unit }}</td><td class="num">{{ s.max_rate_inr }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% elif tab == 'hospitals' %}
+<div class="card">
+  <h3>Authorized Hospitals ({{ hospitals.authorized|length }})</h3>
+  <p class="muted small">
+    The hospital extracted from each claim is matched against this list to determine
+    NABH status (which CGHS rate column to use). Match is case-insensitive and
+    tolerates extra punctuation/whitespace; aliases extend the match. If a claim's
+    hospital name doesn't match anything below, the system defaults to
+    <strong>Non-NABH</strong>.
+  </p>
+
+  {% if is_admin %}
+  <form method="post" action="{{ url_for('rules_hospitals_save') }}">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th style="width:35%;">Primary Name</th>
+          <th style="width:15%;">NABH</th>
+          <th>Aliases (one per line)</th>
+          <th style="width:60px;">Remove</th>
+        </tr>
+      </thead>
+      <tbody id="hospRows">
+        {% for h in hospitals.authorized %}
+        <tr>
+          <td>
+            <input type="text" name="primary_{{ loop.index0 }}"
+                   value="{{ h.primary }}" style="width:100%;">
+          </td>
+          <td>
+            <select name="nabh_{{ loop.index0 }}">
+              <option value="false" {% if not h.nabh %}selected{% endif %}>No (Non-NABH)</option>
+              <option value="true"  {% if h.nabh %}selected{% endif %}>Yes (NABH)</option>
+            </select>
+          </td>
+          <td>
+            <textarea name="aliases_{{ loop.index0 }}" rows="2" style="width:100%;">{{ '\n'.join(h.aliases or []) }}</textarea>
+          </td>
+          <td style="text-align:center;">
+            <label><input type="checkbox" name="remove_{{ loop.index0 }}" value="1"> Del</label>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <input type="hidden" name="row_count" value="{{ hospitals.authorized|length }}">
+
+    <h4 style="margin-top:18px;">Add new hospital</h4>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th style="width:35%;">Primary Name</th>
+          <th style="width:15%;">NABH</th>
+          <th>Aliases (one per line)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><input type="text" name="new_primary" style="width:100%;" placeholder="e.g. Some New Hospital"></td>
+          <td>
+            <select name="new_nabh">
+              <option value="false">No (Non-NABH)</option>
+              <option value="true">Yes (NABH)</option>
+            </select>
+          </td>
+          <td><textarea name="new_aliases" rows="2" style="width:100%;" placeholder="Optional aliases, one per line"></textarea></td>
+        </tr>
+      </tbody>
+    </table>
+    <div style="margin-top:14px;">
+      <button type="submit" class="btn-primary">Save Hospital List</button>
+    </div>
+  </form>
+  {% else %}
+  <table class="data-table">
+    <thead>
+      <tr><th>Primary Name</th><th>NABH</th><th>Aliases</th></tr>
+    </thead>
+    <tbody>
+      {% for h in hospitals.authorized %}
+      <tr>
+        <td><strong>{{ h.primary }}</strong></td>
+        <td>{{ 'Yes' if h.nabh else 'No' }}</td>
+        <td class="muted small">{{ (h.aliases or []) | join(', ') or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+{% elif tab == 'apikey' and is_admin %}
+<div class="card">
+  <h3>Validation Key</h3>
+
+  <table class="kv-table">
+    <tr><th>Status</th>
+        <td>
+          {% if apikey.present %}
+            <span class="verdict-pill verdict-ok">Configured</span>
+          {% else %}
+            <span class="verdict-pill verdict-info">Not set</span>
+          {% endif %}
+        </td></tr>
+    <tr><th>Key (masked)</th>
+        <td>
+          {% if apikey.present and apikey.last4 %}
+            <code>••••••••••••••••••••••••{{ apikey.last4 }}</code>
+          {% elif apikey.error %}
+            <span class="deduction-high">decryption failed — re-enter the key</span>
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td></tr>
+    <tr><th>Last updated</th>
+        <td class="muted small">{{ apikey.updated_at or '—' }}</td></tr>
+    <tr><th>Last updated by</th>
+        <td class="muted small">{{ apikey.updated_by or '—' }}</td></tr>
+  </table>
+
+  <button type="button" class="btn-primary" id="editKeyBtn"
+          style="margin-top:14px;">{{ 'Edit Key' if apikey.present else 'Set Key' }}</button>
+</div>
+
+<!-- Modal: password gate, then key editor -->
+<div id="keyModal" class="modal" hidden>
+  <div class="modal-backdrop" onclick="closeKeyModal()"></div>
+  <div class="modal-window">
+    <div class="modal-header">
+      <h3 id="keyModalTitle">Authenticate</h3>
+      <button class="modal-close" onclick="closeKeyModal()" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+
+      <!-- Stage 1: password -->
+      <div id="pwStage">
+        <p class="muted small">Enter the admin password to view or change the API key.</p>
+        <form id="pwForm" autocomplete="off">
+          <label class="muted small">Admin password</label>
+          <input type="password" id="pwInput" name="password" autocomplete="off"
+                 style="width:100%; padding:8px; margin:6px 0;">
+          <div id="pwError" class="flash flash-error" style="display:none; margin-top:6px;"></div>
+          <div style="margin-top:12px; display:flex; gap:10px;">
+            <button type="submit" class="btn-primary">Verify</button>
+            <button type="button" class="btn-link-small" onclick="closeKeyModal()">Cancel</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Stage 2: edit -->
+      <div id="editStage" style="display:none;">
+        <p class="muted small">Enter the new Gemini API key. Save replaces the existing key.</p>
+        <form id="saveForm" autocomplete="off">
+          <input type="hidden" name="password" id="saveFormPassword">
+          <label class="muted small">Gemini API Key</label>
+          <input type="text" id="keyInput" name="api_key" autocomplete="off"
+                 style="width:100%; padding:8px; margin:6px 0; font-family:monospace;"
+                 placeholder="AIzaSy...">
+          <div id="saveError" class="flash flash-error" style="display:none; margin-top:6px;"></div>
+          <div style="margin-top:12px; display:flex; gap:10px;">
+            <button type="submit" class="btn-primary">Save</button>
+            <button type="button" class="btn-link-small" onclick="closeKeyModal()">Cancel</button>
+          </div>
+        </form>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  const btn       = document.getElementById('editKeyBtn');
+  const modal     = document.getElementById('keyModal');
+  const pwStage   = document.getElementById('pwStage');
+  const editStage = document.getElementById('editStage');
+  const pwInput   = document.getElementById('pwInput');
+  const pwError   = document.getElementById('pwError');
+  const pwForm    = document.getElementById('pwForm');
+  const keyInput  = document.getElementById('keyInput');
+  const saveError = document.getElementById('saveError');
+  const saveForm  = document.getElementById('saveForm');
+  const savePw    = document.getElementById('saveFormPassword');
+
+  let verifiedPassword = '';
+
+  btn.addEventListener('click', () => {
+    pwStage.style.display = '';
+    editStage.style.display = 'none';
+    pwInput.value = '';
+    pwError.style.display = 'none';
+    keyInput.value = '';
+    saveError.style.display = 'none';
+    modal.hidden = false;
+    setTimeout(() => pwInput.focus(), 50);
+  });
+
+  window.closeKeyModal = function() {
+    modal.hidden = true;
+    verifiedPassword = '';
+    pwInput.value = '';
+    keyInput.value = '';
+  };
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !modal.hidden) closeKeyModal();
+  });
+
+  pwForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    pwError.style.display = 'none';
+    const pw = pwInput.value;
+    try {
+      const res = await fetch('{{ url_for("admin_apikey_verify") }}', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: 'password=' + encodeURIComponent(pw),
+      });
+      const j = await res.json();
+      if (j.ok) {
+        verifiedPassword = pw;
+        savePw.value = pw;
+        pwStage.style.display = 'none';
+        editStage.style.display = '';
+        setTimeout(() => keyInput.focus(), 50);
+      } else {
+        pwError.textContent = j.error || 'Incorrect password';
+        pwError.style.display = '';
+      }
+    } catch (err) {
+      pwError.textContent = 'Network error: ' + err.message;
+      pwError.style.display = '';
+    }
+  });
+
+  saveForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    saveError.style.display = 'none';
+    const newKey = keyInput.value.trim();
+    if (!newKey) {
+      saveError.textContent = 'API key cannot be empty.';
+      saveError.style.display = '';
+      return;
+    }
+    try {
+      const body = 'password=' + encodeURIComponent(verifiedPassword)
+                 + '&api_key=' + encodeURIComponent(newKey);
+      const res = await fetch('{{ url_for("admin_apikey_save") }}', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: body,
+      });
+      const j = await res.json();
+      if (j.ok) {
+        closeKeyModal();
+        window.location.reload();
+      } else {
+        saveError.textContent = j.error || 'Save failed';
+        saveError.style.display = '';
+      }
+    } catch (err) {
+      saveError.textContent = 'Network error: ' + err.message;
+      saveError.style.display = '';
+    }
+  });
+})();
+</script>
+
+{% elif tab in ('cghs_old', 'cghs_new') %}
+<div class="card">
+  {% if tab == 'cghs_old' %}
+    <h3>CGHS Old Rates (Mumbai 2010)</h3>
+    <p class="muted small">
+      Used automatically for claims with admission date <strong>strictly before
+      {{ rules.cghs.new_rates_effective_from }}</strong>.
+      Source: <code>{{ rules.cghs.old_sqlite }}</code> ({{ cghs.total }} rows).
+    </p>
+  {% else %}
+    <h3>CGHS New Rates (Revised 2025 Office Memorandum)</h3>
+    <p class="muted small">
+      Used automatically for claims with admission date <strong>on or after
+      {{ rules.cghs.new_rates_effective_from }}</strong>.
+      Source: <code>{{ rules.cghs.new_sqlite }}</code> ({{ cghs.total }} rows).
+    </p>
+  {% endif %}
+
+  <form method="get" class="filter-form" style="margin-top:12px;">
+    <input type="hidden" name="tab" value="{{ tab }}">
+    <label>
+      <span>Search</span>
+      <input type="text" name="q" value="{{ cghs.q or '' }}" placeholder="e.g. coronary angiography">
+    </label>
+    <label>
+      <span>Page</span>
+      <input type="number" name="page" min="1" value="{{ cghs.page }}" style="width:80px;">
+    </label>
+    <div class="filter-buttons">
+      <button type="submit" class="btn-primary-small">Search</button>
+      <a href="?tab={{ tab }}" class="btn-link-small">Clear</a>
+    </div>
+  </form>
+
+  {% if cghs.rows %}
+  <table class="data-table" style="margin-top:12px;">
+    <thead>
+      <tr>
+        <th>SNo</th>
+        <th>Code</th>
+        <th>Procedure</th>
+        <th class="num">NABH (Rs)</th>
+        <th class="num">Non-NABH (Rs)</th>
+        <th class="num">Super-Specialty</th>
+        <th>Classification</th>
+        <th>Pg</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in cghs.rows %}
+      <tr>
+        <td class="muted small">{{ r.sl_no or '—' }}</td>
+        <td class="muted small">{{ r.cghs_code or '—' }}</td>
+        <td>{{ r.procedure_name }}</td>
+        <td class="num">{{ '{:,.0f}'.format(r.rate_nabh_inr) if r.rate_nabh_inr is not none else '—' }}</td>
+        <td class="num">{{ '{:,.0f}'.format(r.rate_non_nabh_inr) if r.rate_non_nabh_inr is not none else '—' }}</td>
+        <td class="num">{{ '{:,.0f}'.format(r.rate_super_specialty_inr) if r.rate_super_specialty_inr is not none else '—' }}</td>
+        <td class="muted small">{{ r.speciality_classification or '—' }}</td>
+        <td class="muted small">{{ r.source_page or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small" style="margin-top:8px;">
+    Showing rows {{ cghs.offset + 1 }} – {{ cghs.offset + cghs.rows|length }} of {{ cghs.matched }}
+    {% if cghs.q %}(filtered from {{ cghs.total }}){% endif %}.
+    {% if cghs.n_pages > 1 %}
+      Page {{ cghs.page }} / {{ cghs.n_pages }}.
+      {% if cghs.page > 1 %}
+        <a href="?tab={{ tab }}&q={{ cghs.q }}&page={{ cghs.page - 1 }}" class="btn-link-small">&laquo; Prev</a>
+      {% endif %}
+      {% if cghs.page < cghs.n_pages %}
+        <a href="?tab={{ tab }}&q={{ cghs.q }}&page={{ cghs.page + 1 }}" class="btn-link-small">Next &raquo;</a>
+      {% endif %}
+    {% endif %}
+  </p>
+  {% else %}
+    <p class="muted">No rows match the current search.</p>
+  {% endif %}
+</div>
+
+{% elif tab == 'chsg' %}
+<div class="card">
+  <h3>CHSG / CGHS Imaging Rates ({{ imaging['items']|length }} entries)</h3>
+  <p class="muted small">Source: <code>{{ imaging._source }}</code> (read-only reference list).</p>
+  <table class="data-table">
+    <thead><tr><th>Code</th><th>Investigation</th>
+      <th class="num">NABH Rate (Rs)</th><th class="num">Non-NABH Rate (Rs)</th></tr></thead>
+    <tbody>
+      {% for i in imaging['items'] %}
+      <tr>
+        <td><code>{{ i.code }}</code></td>
+        <td>{{ i.name }}</td>
+        <td class="num">{{ i.nabh_inr }}</td>
+        <td class="num">{{ i.non_nabh_inr }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% elif tab == 'npa' %}
+
+{% if is_admin %}
+<div class="card">
+  <h3>Upload New NPPA Price List</h3>
+  <p class="muted small">
+    PDF will be processed locally with our table extractor (no external service required).
+    Typical PDF (≈ 800 pages) takes ~2 minutes — the page will be unresponsive
+    until extraction completes. New claims with admission date ≥ the
+    effective-from date will use this list automatically.
+  </p>
+  <form method="post" action="{{ url_for('nppa_upload') }}" enctype="multipart/form-data"
+        class="nppa-upload-form">
+    <label>
+      <span>NPPA Price List PDF</span>
+      <input type="file" name="nppa_pdf" accept=".pdf" required>
+    </label>
+    <label>
+      <span>Effective From (YYYY-MM-DD)</span>
+      <input type="date" name="effective_from" required>
+    </label>
+    <label>
+      <span>Note (optional)</span>
+      <input type="text" name="note" placeholder="e.g. quarterly revision">
+    </label>
+    <button type="submit" class="btn-primary">Upload &amp; Extract</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>NPPA Version History</h3>
+  <table class="data-table">
+    <thead><tr>
+      <th>Label</th><th>Effective From</th><th class="num">Rows</th>
+      <th>Uploaded By</th><th>Uploaded At</th><th>Status</th>
+      {% if is_admin %}<th></th>{% endif %}
+    </tr></thead>
+    <tbody>
+    {% for v in nppa_versions %}
+      <tr>
+        <td><strong>{{ v.label }}</strong></td>
+        <td>{{ v.effective_from }}</td>
+        <td class="num">{{ v.rows_extracted or '—' }}</td>
+        <td>{{ v.uploaded_by or '—' }}</td>
+        <td class="muted small">{{ v.uploaded_at }}</td>
+        <td>
+          {% if v.is_active %}
+            <span class="job-status badge-ok">active</span>
+          {% else %}
+            <span class="job-status badge-cancelled">inactive (since {{ v.superseded_at or '?' }})</span>
+          {% endif %}
+        </td>
+        {% if is_admin %}
+        <td>
+          {% if v.is_active %}
+            <form method="post" action="{{ url_for('nppa_revert', version_id=v.id) }}"
+                  onsubmit="return confirm('Revert {{ v.label }}? New claims will fall back to the next applicable list.');">
+              <button type="submit" class="btn-danger-small">Revert</button>
+            </form>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+    {% else %}
+      <tr><td colspan="{{ 7 if is_admin else 6 }}" class="muted">No NPPA versions recorded yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3>NPPA Items (Active List)</h3>
+  <form id="nppaSearch" class="filter-form" style="margin-bottom:12px;">
+    <label>
+      <span>Search</span>
+      <input type="text" id="nppaQ" placeholder="e.g. paracetamol, amoxicillin">
+    </label>
+  </form>
+  <div id="nppaTable"><p class="muted">Loading…</p></div>
+  <div id="nppaPager" class="pager"></div>
+</div>
+
+<script>
+(function() {
+  const tableEl = document.getElementById('nppaTable');
+  const pagerEl = document.getElementById('nppaPager');
+  const qInput  = document.getElementById('nppaQ');
+  let page = 1, q = '';
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+
+  function load() {
+    fetch('/api/nppa/items?q=' + encodeURIComponent(q) + '&page=' + page,
+          { credentials: 'same-origin' })
+      .then(r => r.json())
+      .then(d => {
+        if (!d.items || !d.items.length) {
+          tableEl.innerHTML = '<p class="muted">No items.</p>';
+          pagerEl.innerHTML = '';
+          return;
+        }
+        let h = '<table class="data-table"><thead><tr>'
+              + '<th>Sl.No</th><th>Medicine</th><th>Strength</th><th>Unit</th>'
+              + '<th class="num">Ceiling Price (Rs)</th><th>p.</th></tr></thead><tbody>';
+        for (const it of d.items) {
+          h += '<tr><td>' + it.sl_no + '</td>'
+             + '<td>' + escapeHtml(it.medicine_name) + '</td>'
+             + '<td>' + escapeHtml(it.strength_raw || '') + '</td>'
+             + '<td>' + escapeHtml(it.unit_packaging || '') + '</td>'
+             + '<td class="num">' + it.ceiling_price_inr.toFixed(2) + '</td>'
+             + '<td class="muted small">' + it.source_page + '</td></tr>';
+        }
+        h += '</tbody></table>';
+        tableEl.innerHTML = h;
+
+        const last = Math.ceil(d.total / d.per_page);
+        pagerEl.innerHTML =
+          '<button class="btn-link-small" ' + (d.page <= 1 ? 'disabled' : '')
+          + ' onclick="window.npp(\'prev\')">&larr; Prev</button>'
+          + ' <span class="muted small">Page ' + d.page + ' of ' + last
+          + ' (' + d.total + ' items in list <strong>' + d.list_label + '</strong>)</span> '
+          + '<button class="btn-link-small" ' + (d.page >= last ? 'disabled' : '')
+          + ' onclick="window.npp(\'next\')">Next &rarr;</button>';
+      })
+      .catch(e => { tableEl.innerHTML = '<p class="flash flash-error">' + e.message + '</p>'; });
+  }
+  window.npp = function(dir) {
+    if (dir === 'prev' && page > 1) page--;
+    else if (dir === 'next') page++;
+    load();
+  };
+  qInput.addEventListener('input', e => { q = e.target.value; page = 1; load(); });
+  load();
+})();
+</script>
+{% endif %}
+{% endblock %}

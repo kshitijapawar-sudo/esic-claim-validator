@@ -1,0 +1,294 @@
+{% extends "layout.html" %}
+{% block title %}Verdict {{ verdict.claim_id }} &middot; ESIC Claim Validator{% endblock %}
+
+{% set v       = verdict.get('verdict', '') %}
+{% set dates   = verdict.get('dates', {}) %}
+{% set hospital = verdict.get('hospital', {}) %}
+{% set ph      = verdict.get('pharmacy', {}) %}
+{% set fb      = verdict.get('final_bill', {}) %}
+{% set totals  = verdict.get('totals', {}) %}
+{% set docs    = verdict.get('documents_present', {}) %}
+{% set deds    = verdict.get('deductions', []) %}
+{% set rules   = verdict.get('rule_results', []) %}
+{% set needs   = verdict.get('needs_info_reasons', []) %}
+{% set notes   = verdict.get('extraction_notes', '') %}
+{% set nppa    = ph.get('nppa_meta', {}) %}
+
+{% block content %}
+<div class="verdict-header">
+  <div>
+    <div class="muted small">VERIFICATION</div>
+    <h1>Claim {{ verdict.claim_id }}</h1>
+    <div class="muted small">{{ ver.verification_id }} &middot;
+      submitted by {{ ver.submitted_by }} &middot;
+      {{ ver.submitted_at | ist }}</div>
+  </div>
+</div>
+
+<div class="verdict-actions">
+  <a href="{{ url_for('history') }}" class="btn-link">&larr; Back to history</a>
+  <a href="{{ url_for('verdict_csv', vid=ver.verification_id) }}" class="btn-link">Download CSV</a>
+</div>
+
+{# ----- Status / Impacted Rule summary (shown at the top so the reviewer
+       doesn't have to scroll to see why a claim is NEEDS_INFO) ----- #}
+{% set deduction_rules = (deds | map(attribute='rule') | select | list | unique | list) %}
+{% set t_claimed  = totals.get('claimed') %}
+{% set t_deducted = totals.get('deducted') %}
+<div class="card">
+  <table class="data-table status-table">
+    <thead>
+      <tr><th style="width:30%;">Status</th><th>Impacted Rule</th></tr>
+    </thead>
+    <tbody>
+      {% if needs %}
+        {% for n in needs %}
+        <tr>
+          <td>
+            <span class="verdict-pill {{ v | verdict_class(t_claimed, t_deducted) }}">
+              {{ v | verdict_label(t_claimed, t_deducted) }}
+            </span>
+          </td>
+          <td><strong>{{ n.get('rule') }}</strong> &mdash; {{ n.get('reason') }}</td>
+        </tr>
+        {% endfor %}
+      {% elif deduction_rules %}
+        <tr>
+          <td>
+            <span class="verdict-pill {{ v | verdict_class(t_claimed, t_deducted) }}">
+              {{ v | verdict_label(t_claimed, t_deducted) }}
+            </span>
+          </td>
+          <td>{{ deduction_rules | join(', ') }} &mdash; see Itemised Deductions below</td>
+        </tr>
+      {% else %}
+        <tr>
+          <td>
+            <span class="verdict-pill {{ v | verdict_class(t_claimed, t_deducted) }}">
+              {{ v | verdict_label(t_claimed, t_deducted) }}
+            </span>
+          </td>
+          <td class="muted">No rule issues recorded.</td>
+        </tr>
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+
+<div class="totals-row">
+  <div class="total-card">
+    <div class="muted small">CLAIMED</div>
+    <div class="total-value">Rs {{ '{:,.0f}'.format(totals.get('claimed') or 0) }}</div>
+  </div>
+  <div class="total-card approved">
+    <div class="muted small">APPROVED</div>
+    <div class="total-value">Rs {{ '{:,.0f}'.format(totals.get('approved') or 0) }}</div>
+  </div>
+  <div class="total-card deducted">
+    <div class="muted small">DEDUCTED</div>
+    <div class="total-value">Rs {{ '{:,.0f}'.format(totals.get('deducted') or 0) }}</div>
+  </div>
+  {% set _top_pct = deduction_pct(totals.get('claimed'), totals.get('deducted')) %}
+  <div class="total-card {{ 'pct-high' if _top_pct is not none and _top_pct > DOCTOR_REVIEW_PCT else 'pct-low' }}">
+    <div class="muted small">DEDUCTION %</div>
+    <div class="total-value {{ 'deduction-high' if _top_pct is not none and _top_pct > DOCTOR_REVIEW_PCT else ('deduction-low' if _top_pct is not none else '') }}">
+      {% if _top_pct is not none %}{{ _top_pct }}%{% else %}—{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h3>Claim Review Details</h3>
+  {% set ded_pct = deduction_pct(t_claimed, t_deducted) %}
+  <table class="kv-table">
+    <tr><th>Hospital</th><td>{{ hospital.get('name') or '—' }}
+      {% if hospital.get('source_pdf') %}<span class="muted small">({{ hospital.source_pdf }})</span>{% endif %}</td></tr>
+    {% set _nabh = hospital.get('nabh_classification') %}
+    {% if _nabh %}
+    <tr><th>NABH status</th>
+      <td>
+        {% if _nabh.nabh %}
+          <span class="verdict-pill verdict-ok">NABH</span>
+        {% else %}
+          <span class="verdict-pill verdict-info">Non-NABH</span>
+        {% endif %}
+        <span class="muted small">
+          {% if _nabh.matched_via == 'default_non_nabh' %}
+            (no match in authorized list — defaulted to Non-NABH)
+          {% else %}
+            (matched <code>{{ _nabh.primary }}</code> via {{ _nabh.matched_via }})
+          {% endif %}
+        </span>
+      </td></tr>
+    {% endif %}
+    <tr><th>Admission</th><td>{{ dates.get('admission_iso') or '—' }}</td></tr>
+    <tr><th>Discharge</th><td>{{ dates.get('discharge_iso') or '—' }}</td></tr>
+    <tr><th>Days (Extension rule)</th><td>{{ dates.get('stay_days_extension_rule') or '—' }}</td></tr>
+    <tr><th>Days (Billed calendar)</th><td>{{ dates.get('billed_calendar_days') or '—' }}</td></tr>
+    {% set _icu_days = dates.get('icu_days') %}
+    {% set _gw_days  = dates.get('general_ward_days') %}
+    {% if _icu_days is not none or _gw_days is not none %}
+    <tr><th>Days (ICU / General ward)</th>
+        <td>
+          {{ _icu_days if _icu_days is not none else '—' }} ICU /
+          {{ _gw_days if _gw_days is not none else '—' }} general
+        </td></tr>
+    {% endif %}
+    <tr><th>Deduction %</th>
+      <td>
+        {% if ded_pct is none %}
+          —
+        {% else %}
+          <strong class="{{ 'deduction-high' if ded_pct > DOCTOR_REVIEW_PCT else 'deduction-low' }}">
+            {{ ded_pct }}%
+          </strong>
+          {% if ded_pct > DOCTOR_REVIEW_PCT %}
+            <span class="muted small">(exceeds {{ DOCTOR_REVIEW_PCT|int }}% — doctor's review)</span>
+          {% endif %}
+        {% endif %}
+      </td>
+    </tr>
+  </table>
+</div>
+
+<div class="card">
+  <h3>Documents Present</h3>
+  <div class="docs-grid">
+    {% set doc_labels = [
+        ('discharge_summary','Discharge Summary'),
+        ('referral_letter','Referral Letter'),
+        ('extension_letter','Extension Letter'),
+        ('extension_letter_has_stamp','Extension Stamp'),
+        ('final_bill','Final Bill'),
+        ('pharmacy_bill','Pharmacy Bill'),
+        ('lab_bill','Lab Bill'),
+        ('prescription','Prescription'),
+    ] %}
+    {% set stay_days = dates.get('stay_days_extension_rule') %}
+    {% set extension_required = stay_days is not none and stay_days > 3 %}
+    {% set extension_keys = ('extension_letter', 'extension_letter_has_stamp') %}
+    {% for key, label in doc_labels %}
+      {% set val = docs.get(key) %}
+      {% if key in extension_keys and not extension_required %}
+        <div class="doc-chip not-required" title="Stay is {{ stay_days or 0 }} day(s); extension not required.">
+          <span class="doc-mark">○</span>
+          <span class="doc-label">{{ label }} <span class="muted small">(Not Required)</span></span>
+        </div>
+      {% else %}
+        <div class="doc-chip {{ 'present' if val else 'absent' }}">
+          <span class="doc-mark">{{ '✓' if val else '✗' }}</span>
+          <span class="doc-label">{{ label }}</span>
+        </div>
+      {% endif %}
+    {% endfor %}
+    {% set wrappers = docs.get('wrappers') or [] %}
+    <div class="doc-chip {{ 'present' if wrappers else 'absent' }}">
+      <span class="doc-mark">{{ '✓' if wrappers else '✗' }}</span>
+      <span class="doc-label">Wrappers ({{ wrappers|length }})</span>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h3>Rule Results</h3>
+  <table class="data-table">
+    <thead><tr><th>Rule</th><th>Status</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for r in rules %}
+      <tr>
+        <td><strong>{{ r.get('rule') }}</strong></td>
+        <td><span class="rule-status rule-{{ r.get('status') }}">{{ r.get('status') }}</span></td>
+        <td>{{ r.get('detail') }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3>Pharmacy Summary</h3>
+  <table class="kv-table">
+    <tr><th>Lines parsed</th><td>{{ ph.get('lines_parsed') or 0 }}</td></tr>
+    <tr><th>Subtotal claimed</th><td>Rs {{ '{:,.2f}'.format(ph.get('subtotal_claimed') or 0) }}</td></tr>
+    <tr><th>Disposables deducted</th><td>Rs {{ '{:,.2f}'.format(ph.get('deductions_disposable') or 0) }}</td></tr>
+    <tr><th>Wrapper-missing deductions</th><td>Rs {{ '{:,.2f}'.format(ph.get('deductions_wrapper_missing') or 0) }}</td></tr>
+    <tr><th>NPPA over-cap deductions</th><td>Rs {{ '{:,.2f}'.format(ph.get('deductions_nppa_overcap') or 0) }}</td></tr>
+    <tr><th>Blanket 10% deduction</th><td>Rs {{ '{:,.2f}'.format(ph.get('blanket_10pct_deduction') or 0) }}</td></tr>
+    <tr><th>Pharmacy approved</th><td><strong>Rs {{ '{:,.2f}'.format(ph.get('subtotal_approved') or 0) }}</strong></td></tr>
+  </table>
+  {% if nppa %}
+    <p class="muted small" style="margin-top:10px;">
+      NPPA list: <strong>{{ nppa.get('list_used') }}</strong>
+      (effective {{ nppa.get('list_effective') }})
+      &middot; matched {{ nppa.get('matched') }} of {{ nppa.get('lines_checked') }}
+      &middot; GST {{ nppa.get('gst_pct') }}%
+      &middot; total NPPA cut Rs {{ '{:,.2f}'.format(nppa.get('total_deduction_inr') or 0) }}
+    </p>
+  {% endif %}
+</div>
+
+{% set cghs_meta = (fb.get('cghs_meta') or {}) %}
+{% if cghs_meta %}
+<div class="card">
+  <h3>CGHS Cap Summary</h3>
+  <table class="kv-table">
+    <tr><th>Sheet used</th>
+        <td>
+          <strong>{{ cghs_meta.get('sheet_used') or '—' }}</strong>
+          <span class="muted small">({{ cghs_meta.get('route_reason') }})</span>
+        </td></tr>
+    <tr><th>Rate column</th>
+        <td>{{ 'NABH' if cghs_meta.get('column_used') == 'nabh' else 'Non-NABH' }}</td></tr>
+    <tr><th>Bill lines checked</th>
+        <td>{{ cghs_meta.get('items_checked') or 0 }}</td></tr>
+    <tr><th>Lines matched</th>
+        <td>{{ cghs_meta.get('items_matched') or 0 }}</td></tr>
+    <tr><th>Total CGHS cut</th>
+        <td><strong>Rs {{ '{:,.2f}'.format(cghs_meta.get('total_deduction_inr') or 0) }}</strong></td></tr>
+    {% if cghs_meta.get('error') %}
+    <tr><th>Error</th><td class="deduction-high">{{ cghs_meta.get('error') }}</td></tr>
+    {% endif %}
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>Itemised Deductions ({{ deds|length }})</h3>
+  {% if deds %}
+  <table class="data-table">
+    <thead><tr>
+      <th>Rule</th><th>Description</th><th>Claimed</th><th>Approved</th>
+      <th>Deducted</th><th>Reason</th><th>Source</th>
+    </tr></thead>
+    <tbody>
+    {% for d in deds %}
+      {% set deducted = (d.get('amount_claimed') or 0) - (d.get('amount_approved') or 0) %}
+      <tr>
+        <td><strong>{{ d.get('rule') }}</strong></td>
+        <td>{{ d.get('description') }}</td>
+        <td class="num">Rs {{ '{:,.2f}'.format(d.get('amount_claimed') or 0) }}</td>
+        <td class="num">Rs {{ '{:,.2f}'.format(d.get('amount_approved') or 0) }}</td>
+        <td class="num deducted-val">Rs {{ '{:,.2f}'.format(deducted) }}</td>
+        <td class="muted small">{{ d.get('reason') }}</td>
+        <td class="muted small">{{ d.get('source_pdf') }}{% if d.get('source_page') %} p.{{ d.source_page }}{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="muted">No deductions recorded.</p>
+  {% endif %}
+</div>
+
+{% if notes %}
+<div class="card">
+  <h3>Extraction Notes</h3>
+  <p class="muted">{{ notes }}</p>
+</div>
+{% endif %}
+
+<div class="verdict-actions">
+  <a href="{{ url_for('history') }}" class="btn-link">&larr; Back to history</a>
+  <a href="{{ url_for('verdict_csv', vid=ver.verification_id) }}" class="btn-link">Download CSV</a>
+</div>
+{% endblock %}

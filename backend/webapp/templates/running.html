@@ -1,0 +1,135 @@
+{% extends "layout.html" %}
+{% block title %}Running &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>Running &amp; Queue</h1>
+  <p class="muted">Live status of in-progress and queued jobs. Updates every 2 seconds.
+    <span id="serverTime" class="muted small"></span>
+  </p>
+</div>
+
+<div class="card">
+  <div id="jobsContainer">
+    <p class="muted">Loading…</p>
+  </div>
+</div>
+
+<script>
+(function() {
+  const container = document.getElementById('jobsContainer');
+  const clock     = document.getElementById('serverTime');
+
+  // Track jobs the user has just clicked Cancel on (before the server status
+  // catches up). Used to render a disabled "Cancelling..." button immediately
+  // so the user can't click Cancel twice. Cleared when the server reports
+  // a non-active status for the job.
+  const cancellingLocally = new Set();
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+  }
+
+  function statusBadge(status) {
+    const cls = ({
+      queued:           'badge-queued',
+      running:          'badge-running',
+      cancel_requested: 'badge-cancelling',
+      cancelled:        'badge-cancelled',
+      completed:        'badge-ok',
+      failed:           'badge-fail',
+    })[status] || '';
+    return '<span class="job-status ' + cls + '">' + escapeHtml(status) + '</span>';
+  }
+
+  function batchProgress(job) {
+    if (job.kind !== 'batch' || !job.batch_progress) return '';
+    let html = '<details class="batch-progress"><summary>'
+             + (job.batch_processed || 0) + ' / ' + (job.batch_total || 0) + ' processed</summary><ul>';
+    for (const [claim, st] of Object.entries(job.batch_progress)) {
+      html += '<li><strong>' + escapeHtml(claim) + '</strong>: '
+            + escapeHtml(st) + '</li>';
+    }
+    html += '</ul></details>';
+    return html;
+  }
+
+  // Click handler -- attached after render. Confirms, disables button, then
+  // POSTs the cancel asynchronously so the table doesn't navigate away.
+  window._cancelJob = function(jobId, btn) {
+    if (!confirm('Do you want to cancel this job?')) return false;
+    btn.disabled = true;
+    btn.textContent = 'Cancelling...';
+    btn.classList.add('disabled');
+    cancellingLocally.add(jobId);
+    fetch('/jobs/' + jobId + '/cancel', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {'X-Requested-With': 'XMLHttpRequest'},
+    }).then(() => {
+      tick();   // refresh status immediately
+    }).catch(err => {
+      console.error('Cancel failed', err);
+      btn.disabled = false;
+      btn.textContent = 'Cancel';
+      btn.classList.remove('disabled');
+      cancellingLocally.delete(jobId);
+    });
+    return false;
+  };
+
+  function renderJobs(data) {
+    clock.textContent = '(server time ' + data.server_time + ')';
+
+    // Clear local "cancelling" flag for jobs the server now reports as done
+    const activeIds = new Set(data.jobs.map(j => j.id));
+    for (const id of Array.from(cancellingLocally)) {
+      if (!activeIds.has(id)) cancellingLocally.delete(id);
+    }
+
+    if (!data.jobs.length) {
+      container.innerHTML = '<p class="muted">No active jobs. The system is idle.</p>';
+      return;
+    }
+    let html = '<table class="data-table"><thead><tr>'
+             + '<th>#</th><th>Kind</th><th>Submitted by</th>'
+             + '<th>Claim / Files</th><th>Status</th><th>Stage</th>'
+             + '<th>Started</th><th></th></tr></thead><tbody>';
+    for (const j of data.jobs) {
+      const locallyCancelling = cancellingLocally.has(j.id);
+      html += '<tr>'
+            + '<td><strong>' + j.id + '</strong></td>'
+            + '<td>' + escapeHtml(j.kind) + '</td>'
+            + '<td>' + escapeHtml(j.submitted_by) + '</td>'
+            + '<td>' + escapeHtml(j.claim_id || j.zip_filename || '-')
+                    + batchProgress(j) + '</td>'
+            + '<td>' + statusBadge(j.status) + '</td>'
+            + '<td><span class="stage-text">' + escapeHtml(j.stage_label || '—') + '</span></td>'
+            + '<td class="muted small">' + escapeHtml(j.started_at || 'in queue') + '</td>'
+            + '<td>';
+      if (locallyCancelling || j.status === 'cancel_requested') {
+        html += '<button class="btn-danger-small disabled" disabled>Cancelling...</button>';
+      } else if (j.status === 'queued' || j.status === 'running') {
+        html += '<button class="btn-danger-small" type="button" '
+              + 'onclick="return _cancelJob(' + j.id + ', this);">Cancel</button>';
+      }
+      html += '</td></tr>';
+    }
+    html += '</tbody></table>';
+    container.innerHTML = html;
+  }
+
+  function tick() {
+    fetch('/api/jobs/active', { credentials: 'same-origin' })
+      .then(r => r.json())
+      .then(renderJobs)
+      .catch(e => { container.innerHTML = '<p class="flash flash-error">Polling error: '
+                  + escapeHtml(e.message) + '</p>'; });
+  }
+  tick();
+  setInterval(tick, 2000);
+})();
+</script>
+{% endblock %}

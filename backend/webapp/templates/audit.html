@@ -1,0 +1,76 @@
+{% extends "layout.html" %}
+{% block title %}Audit Log &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>Audit Log</h1>
+  <p class="muted">All GUI actions are recorded here. Admin-only.</p>
+</div>
+
+<div class="card">
+  <form method="get" class="filter-form">
+    <label>
+      <span>User</span>
+      <select name="user">
+        <option value="">— any —</option>
+        {% for u in users %}
+          <option value="{{ u }}" {% if filters.user == u %}selected{% endif %}>{{ u }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      <span>Action</span>
+      <select name="action">
+        <option value="">— any —</option>
+        {% for a in actions %}
+          <option value="{{ a }}" {% if filters.action == a %}selected{% endif %}>{{ a }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      <span>Since</span>
+      <input type="date" name="since" value="{{ filters.since }}">
+    </label>
+    <label>
+      <span>Until</span>
+      <input type="date" name="until" value="{{ filters.until }}">
+    </label>
+    <div class="filter-buttons">
+      <button type="submit" class="btn-primary-small">Filter</button>
+      <a href="{{ url_for('admin_audit') }}" class="btn-link-small">Clear</a>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <table class="data-table">
+    <thead><tr>
+      <th>Timestamp (UTC)</th>
+      <th>User</th>
+      <th>Action</th>
+      <th>Target</th>
+      <th>Result</th>
+      <th>IP</th>
+      <th>Details</th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td class="muted small">{{ r.ts | ist }}</td>
+        <td><strong>{{ r.user }}</strong></td>
+        <td><span class="action-tag">{{ r.action }}</span></td>
+        <td>{{ r.target or '—' }}</td>
+        <td>
+          <span class="result-tag result-{{ r.result }}">{{ r.result or 'success' }}</span>
+        </td>
+        <td class="muted small">{{ r.ip_address or '-' }}</td>
+        <td class="muted small audit-details">{{ r.details_json or '' }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="muted">No audit entries match the filters.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small" style="margin-top:10px;">{{ rows|length }} row(s) shown (max 500).</p>
+</div>
+{% endblock %}

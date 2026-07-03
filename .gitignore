@@ -1,0 +1,55 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Python cache & virtualenv
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.venv/
+venv/
+backend/venv/
+
+# Large files/exports/uploads
+backend/exports/BATCH_RUN_*.xlsx
+backend/exports/CLAIM_BATCH-*.xlsx
+uploads/*.zip
+
+# Databases
+*.db
+*.db-shm
+*.db-wal
+
+# Credentials & API Keys
+backend/.env
+.env
+backend/config/*.bak
+config/*.bak
+*.zip
+*.log
+*.sqlite
+
+

@@ -1,0 +1,223 @@
+{
+  "_comment": "CGHS revised imaging investigation rates (NABH and non-NABH). If a lab/imaging line matches one of these (case-insensitive substring on `name`), the billed rate must be <= the rate for the matched accreditation tier. Default to non-NABH cap when accreditation is unknown.",
+  "_source": "Imaging_Investigations_19062023.pdf (CGHS OM dated 19 June 2023, F.No. Z15025/8/2023/DIR/CGHS).",
+  "version": "2023-06-19",
+  "items": [
+    {
+      "code": "590",
+      "name": "ECG",
+      "nabh_inr": 175,
+      "non_nabh_inr": 150
+    },
+    {
+      "code": "592",
+      "name": "Echo",
+      "nabh_inr": 1475,
+      "non_nabh_inr": 1255
+    },
+    {
+      "code": "594",
+      "name": "Fetal ECHO",
+      "nabh_inr": 1600,
+      "non_nabh_inr": 1360
+    },
+    {
+      "code": "597",
+      "name": "Stress Echo",
+      "nabh_inr": 2400,
+      "non_nabh_inr": 2040
+    },
+    {
+      "code": "598",
+      "name": "D-Stress Echo",
+      "nabh_inr": 3000,
+      "non_nabh_inr": 2550
+    },
+    {
+      "code": "504",
+      "name": "MRI Cardiac",
+      "nabh_inr": 8000,
+      "non_nabh_inr": 5800
+    },
+    {
+      "code": "710",
+      "name": "USG Colour Doppler Pregnancy",
+      "nabh_inr": 1675,
+      "non_nabh_inr": 1425
+    },
+    {
+      "code": "1358",
+      "name": "Testicular Scan",
+      "nabh_inr": 1700,
+      "non_nabh_inr": 1445
+    },
+    {
+      "code": "1360",
+      "name": "Thyroid Scan with Technetium 99m Pertechnetate",
+      "nabh_inr": 1900,
+      "non_nabh_inr": 1615
+    },
+    {
+      "code": "1375",
+      "name": "TMT",
+      "nabh_inr": 1120,
+      "non_nabh_inr": 950
+    },
+    {
+      "code": "1590/708",
+      "name": "USG for anomalies scan",
+      "nabh_inr": 2000,
+      "non_nabh_inr": 1700
+    },
+    {
+      "code": "1591",
+      "name": "USG Whole abdomen / KUB",
+      "nabh_inr": 800,
+      "non_nabh_inr": 680
+    },
+    {
+      "code": "1592",
+      "name": "USG Pelvis / Gynaec",
+      "nabh_inr": 500,
+      "non_nabh_inr": 425
+    },
+    {
+      "code": "1597",
+      "name": "USG Breasts",
+      "nabh_inr": 800,
+      "non_nabh_inr": 680
+    },
+    {
+      "code": "1598",
+      "name": "HSG",
+      "nabh_inr": 2400,
+      "non_nabh_inr": 2040
+    },
+    {
+      "code": "1603",
+      "name": "USG guided FNAC",
+      "nabh_inr": 1800,
+      "non_nabh_inr": 1530
+    },
+    {
+      "code": "1606",
+      "name": "X-Ray Abdomen AP Supine or Erect (one film)",
+      "nabh_inr": 250,
+      "non_nabh_inr": 215
+    },
+    {
+      "code": "1608",
+      "name": "Chest X-Ray PA View (one film)",
+      "nabh_inr": 230,
+      "non_nabh_inr": 195
+    },
+    {
+      "code": "1609",
+      "name": "Chest X-Ray Lateral View (one film)",
+      "nabh_inr": 230,
+      "non_nabh_inr": 195
+    },
+    {
+      "code": "1627",
+      "name": "IVP",
+      "nabh_inr": 1650,
+      "non_nabh_inr": 1400
+    },
+    {
+      "code": "1628",
+      "name": "MCU",
+      "nabh_inr": 1120,
+      "non_nabh_inr": 950
+    },
+    {
+      "code": "1629",
+      "name": "RGU",
+      "nabh_inr": 1120,
+      "non_nabh_inr": 950
+    },
+    {
+      "code": "1635",
+      "name": "Mammography B/L",
+      "nabh_inr": 1375,
+      "non_nabh_inr": 1170
+    },
+    {
+      "code": "1637",
+      "name": "NCCT Head",
+      "nabh_inr": 1035,
+      "non_nabh_inr": 880
+    },
+    {
+      "code": "1661",
+      "name": "MRI Brain",
+      "nabh_inr": 2500,
+      "non_nabh_inr": 2125
+    },
+    {
+      "code": "1663",
+      "name": "MRI Orbit",
+      "nabh_inr": 1700,
+      "non_nabh_inr": 1445
+    },
+    {
+      "code": "1674",
+      "name": "MRI Wrist single joint without contrast",
+      "nabh_inr": 3000,
+      "non_nabh_inr": 2550
+    },
+    {
+      "code": "1675",
+      "name": "MRI Wrists Both joints without contrast",
+      "nabh_inr": 4000,
+      "non_nabh_inr": 3400
+    },
+    {
+      "code": "1678",
+      "name": "MRI Knee single joint without contrast",
+      "nabh_inr": 3000,
+      "non_nabh_inr": 2550
+    },
+    {
+      "code": "1680",
+      "name": "MRI Knees Both joints without contrast",
+      "nabh_inr": 4000,
+      "non_nabh_inr": 3400
+    },
+    {
+      "code": "1682",
+      "name": "MRI Ankle single joint with contrast",
+      "nabh_inr": 5000,
+      "non_nabh_inr": 4250
+    },
+    {
+      "code": "1684",
+      "name": "MRI Ankle Both joints with contrast",
+      "nabh_inr": 6500,
+      "non_nabh_inr": 5525
+    },
+    {
+      "code": "1700",
+      "name": "MRI Whole Spine Screening",
+      "nabh_inr": 2000,
+      "non_nabh_inr": 1700
+    },
+    {
+      "code": "1703",
+      "name": "MRI Whole Spine",
+      "nabh_inr": 4000,
+      "non_nabh_inr": 3400
+    },
+    {
+      "code": "1784",
+      "name": "CECT Thorax",
+      "nabh_inr": 2875,
+      "non_nabh_inr": 2445
+    },
+    {
+      "code": "1834",
+      "name": "HRCT Chest",
+      "nabh_inr": 2000,
+      "non_nabh_inr": 1700
+    }
+  ]
+}

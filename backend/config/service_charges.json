@@ -1,0 +1,19 @@
+{
+  "_comment": "Per-line service charge ceilings (room/nursing/diet/physio/consultation/emergency). Bills exceeding these per the matched line are deducted to the cap.",
+  "_source": "User-provided list (3 May 2026).",
+  "version": "2026-05-03",
+
+  "items": [
+    {"code": "ROOM_CHARGES_GENERAL_WARD", "full_name": "Room Charges - General Ward (per day)",      "unit": "per_day",     "max_rate_inr": 1000},
+    {"code": "ROOM_CHARGES_SEMI_PRIVATE", "full_name": "Room Charges - Semi Private (per day)",      "unit": "per_day",     "max_rate_inr": 2000},
+    {"code": "ROOM_CHARGES_PRIVATE",      "full_name": "Room Charges - Private (per day)",           "unit": "per_day",     "max_rate_inr": 3000},
+    {"code": "NURSING_CHARGES",           "full_name": "Nursing Charges (per day)",                  "unit": "per_day",     "max_rate_inr":  500},
+    {"code": "DIETITIAN_CHARGES",         "full_name": "Dietitian Consultation",                     "unit": "per_visit",   "max_rate_inr":  200},
+    {"code": "PHYSIOTHERAPY_SESSION",     "full_name": "Physiotherapy Session (per session)",        "unit": "per_session", "max_rate_inr":  300},
+    {"code": "OPD_CONSULTATION",          "full_name": "OPD Consultation Fee",                       "unit": "per_visit",   "max_rate_inr":  350},
+    {"code": "SPECIALIST_CONSULTATION",   "full_name": "Specialist Consultation Fee",                "unit": "per_visit",   "max_rate_inr":  350},
+    {"code": "EMERGENCY_CONSULTATION",    "full_name": "Emergency Consultation Fee",                 "unit": "per_visit",   "max_rate_inr":  500}
+  ],
+
+  "_note_on_room_vs_bed_cap": "esic_rules.json bed_charges currently uses these same per-ward rates. If the user later confirms a flat-1500 cap, edit esic_rules.bed_charges and ignore the per-ward ROOM_CHARGES_* rows for the ward cap rule (they would still apply for line-level checks)."
+}

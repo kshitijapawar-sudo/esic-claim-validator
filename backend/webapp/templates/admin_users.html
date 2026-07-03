@@ -1,0 +1,43 @@
+{% extends "layout.html" %}
+{% block title %}Users &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>Users</h1>
+  <p class="muted">Only the admin can change passwords. Operators must request changes from the admin.</p>
+</div>
+
+<div class="card">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Username</th>
+        <th>Role</th>
+        <th>Created</th>
+        <th>Last Login</th>
+        <th>Change Password</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for u in users %}
+      <tr>
+        <td><strong>{{ u.username }}</strong></td>
+        <td>
+          <span class="badge badge-{{ u.role }}">{{ u.role }}</span>
+        </td>
+        <td>{{ u.created_at | ist }}</td>
+        <td>{{ (u.last_login | ist) if u.last_login else 'never' }}</td>
+        <td>
+          <form method="post" action="{{ url_for('admin_change_password') }}"
+                class="inline-form" autocomplete="off">
+            <input type="hidden" name="username" value="{{ u.username }}">
+            <input type="password" name="new_password" placeholder="new password" required minlength="6">
+            <button type="submit" class="btn-small">Set</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

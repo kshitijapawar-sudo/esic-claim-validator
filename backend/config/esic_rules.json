@@ -1,0 +1,78 @@
+{
+  "_comment": "Top-level ESIC validation rule parameters. Edit and restart the app to apply changes.",
+  "version": "2026-05-03",
+
+  "stay": {
+    "max_days_without_extension": 3,
+    "_comment_extension": "Per user (3 May 2026): only ONE extension letter is required for any stay > 3 days, regardless of total duration. Extension letter must come from ESIS and have a stamp.",
+    "extension_letter_required_when_stay_days_gt": 3,
+    "extension_letter_must_have_stamp": true,
+    "round_up_partial_day_after_hours": 6,
+    "_comment_rounding": "If days_of_stay computation has a remainder >= 6 hours after the 3-day mark, round UP to the next full day (per user, 3 May 2026)."
+  },
+
+  "doctor_visits": {
+    "general_consultation": {
+      "rate_per_visit_inr": 350,
+      "max_visits_per_day": 2
+    },
+    "specialist_consultation": {
+      "rate_per_visit_inr": 350,
+      "max_visits_total": 1,
+      "_comment": "Special doctor: 1 visit allowed for the entire stay (per user, 3 May 2026). Sample bill needed to refine pattern matching."
+    }
+  },
+
+  "bed_charges": {
+    "_comment": "Flat cap per user (3 May 2026): Rs 1500/day regardless of ward type. The differentiated rates in service_charges.json are kept for reference / line-level matching but the bed-cap rule uses this flat number.",
+    "flat_cap_per_day_inr": 1500,
+    "_comment_icu": "ICU bed charges cap (per user, 18 May 2026): Rs 4590/day. No GST added. If a final bill has ICU charges but the day count is unclear, flag NEEDS_INFO for doctor's review.",
+    "icu_cap_per_day_inr": 4590
+  },
+
+  "pharmacy": {
+    "antibiotic_wrapper_threshold_inr": 750,
+    "_comment_wrapper": "If a line item is detected as an antibiotic AND amount > threshold, look for a matching wrapper PDF in the zip; OCR via Google Vision; antibiotic name must appear on the wrapper. If missing/mismatch -> deduct line + flag NEEDS_INFO.",
+    "antibiotic_wrapper_effective_from": "2024-01-01",
+    "_comment_wrapper_effective": "The wrapper-check rule applies ONLY to claims whose admission date is on or after this value. Older admissions skip the wrapper requirement entirely.",
+    "disposable_unit_price_keep_above_inr": 2500,
+    "_comment_disposable_keep": "High-value disposable exception (per user, 18 May 2026): any disposable line whose UNIT PRICE strictly exceeds this value is kept (not deducted). Bills usually show qty + unit_price + total. Compute unit_price = total/qty when only total is shown.",
+    "blanket_deduction_pct": 10,
+    "_comment_blanket": "After (i) disposable removal and (ii) wrapper deduction, deduct 10% of the resulting pharmacy subtotal.",
+    "nppa_gst_pct": 12,
+    "_comment_nppa_gst": "Allowed price per unit = NPPA ceiling price x (1 + nppa_gst_pct/100). e.g. NPPA Rs 100 + 12% GST -> Rs 112 approved per unit.",
+    "nppa_lists_by_date": {
+      "_comment": "Each entry: NPPA SQLite file effective from `from_date`. We pick the LATEST list whose from_date <= admission_date. If none qualify (claim predates all lists), the earliest available list is used as fallback (the only list we have today is the 03-Jun-2025 one).",
+      "lists": [
+        {
+          "from_date": "2025-06-03",
+          "sqlite": "config/nppa_2025_06_03.sqlite",
+          "label":   "NPPA-2025-06-03"
+        }
+      ]
+    }
+  },
+
+  "cghs": {
+    "_comment": "Two CGHS rate sheets (old 2010 Mumbai list + new 2025 OM list). The system picks one based on admission date, then picks the NABH or Non-NABH column based on the hospital's NABH classification.",
+    "new_rates_effective_from": "2025-12-03",
+    "_comment_cutoff": "Strict: admission date >= this value -> use NEW sheet; otherwise OLD.",
+    "old_sqlite": "config/cghs_old.sqlite",
+    "new_sqlite": "config/cghs_new.sqlite"
+  },
+
+  "verdict": {
+    "possible_outcomes": [
+      "ACCEPTED_WITH_DEDUCTION",
+      "NEEDS_INFO_FROM_HOSPITAL"
+    ],
+    "_comment": "There is no REJECT outcome. NEEDS_INFO must specify which rule failed and why."
+  },
+
+  "currency": {
+    "symbols": ["Rs", "Rs.", "INR", "₹", "Rupees"],
+    "decimal_separator": ".",
+    "thousands_separator": ",",
+    "supports_indian_lakh_notation": true
+  }
+}

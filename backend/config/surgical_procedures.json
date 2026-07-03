@@ -1,0 +1,15 @@
+{
+  "_comment": "Surgical procedure ceiling rates. If a final-bill line matches one of these, the billed amount must be <= max_rate_inr. Excess is deducted.",
+  "_source": "User-provided list (3 May 2026).",
+  "version": "2026-05-03",
+
+  "items": [
+    {"code": "APPENDECTOMY",       "full_name": "Appendectomy (Open)",          "max_rate_inr": 25000},
+    {"code": "HERNIA_REPAIR",      "full_name": "Inguinal Hernia Repair",       "max_rate_inr": 20000},
+    {"code": "CHOLECYSTECTOMY",    "full_name": "Laparoscopic Cholecystectomy", "max_rate_inr": 30000},
+    {"code": "CAESAREAN",          "full_name": "Caesarean Section",            "max_rate_inr": 30000},
+    {"code": "NORMAL_DELIVERY",    "full_name": "Normal Delivery",              "max_rate_inr": 15000},
+    {"code": "FRACTURE_FIXATION",  "full_name": "Fracture Fixation (per limb)", "max_rate_inr": 35000},
+    {"code": "CATARACT",           "full_name": "Cataract Surgery (per eye)",   "max_rate_inr": 10000}
+  ]
+}

@@ -1,0 +1,207 @@
+{% extends "layout.html" %}
+{% block title %}Batch Process &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>Batch Process</h1>
+  <p class="muted">Upload multiple claim zips at once. They will be processed
+    sequentially. A batch can only start when the system is idle.
+    Maximum 100 claim files per batch.</p>
+</div>
+
+{% if system.active_count > 0 %}
+<div class="flash flash-error">
+  System is busy ({{ system.active_count }} active job{{ 's' if system.active_count != 1 else '' }}).
+  Batch submissions require an empty system.
+  <a href="{{ url_for('running') }}">See running jobs &rarr;</a>
+</div>
+{% endif %}
+
+<div class="card upload-card">
+  <form method="post" enctype="multipart/form-data" class="upload-form">
+    <div class="drop-zone" id="dropZone">
+      <span class="drop-icon">&#8682;</span>
+      <p><strong>Drop multiple .zip files here</strong> or click to choose</p>
+      <p class="muted small">Hold Ctrl/Shift to select more than one file.</p>
+      <input type="file" name="zipfiles" accept=".zip" id="zipInput" multiple required>
+    </div>
+    <div id="chosenFiles" class="chosen-file muted"></div>
+    <button type="submit" class="btn-primary" {% if system.active_count > 0 %}disabled{% endif %}>
+      Submit Batch for Validation
+    </button>
+  </form>
+</div>
+
+<script>
+(function() {
+  const input = document.getElementById('zipInput');
+  const drop  = document.getElementById('dropZone');
+  const chosen = document.getElementById('chosenFiles');
+  function show(files) {
+    if (!files.length) return;
+    let html = '<strong>' + files.length + ' file(s) selected:</strong><ul class="filelist">';
+    for (const f of files) {
+      html += '<li>' + f.name + ' <span class="muted small">('
+            + (f.size/1024/1024).toFixed(1) + ' MB)</span></li>';
+    }
+    html += '</ul>';
+    chosen.innerHTML = html;
+  }
+  input.addEventListener('change', e => show(e.target.files));
+  ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.add('drag');
+  }));
+  ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.remove('drag');
+  }));
+  drop.addEventListener('drop', e => {
+    if (e.dataTransfer.files.length) {
+      input.files = e.dataTransfer.files;
+      show(e.dataTransfer.files);
+    }
+  });
+})();
+</script>
+
+{# ----- Completed batches (history-style) ----- #}
+<div class="page-header" style="margin-top:32px;">
+  <h2 style="font-size:18px; margin:0;">Completed Batches</h2>
+  <p class="muted">Click a Batch ID to see its individual claims. Download the
+    multi-sheet Excel for all claims in a batch in one file (one sheet per claim).</p>
+</div>
+
+<div class="card">
+  {% if batches %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Batch ID</th>
+        <th>Started (IST)</th>
+        <th>Finished (IST)</th>
+        <th>Time taken</th>
+        <th>Claims</th>
+        <th>Executed by</th>
+        <th>Download</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in batches %}
+      <tr>
+        <td>
+          <a href="#" class="batch-link" data-batch-seq="{{ b.batch_seq }}">
+            <strong>Batch #{{ b.batch_seq }}</strong>
+          </a>
+        </td>
+        <td class="muted small">{{ b.started_at | ist }}</td>
+        <td class="muted small">{{ b.finished_at | ist }}</td>
+        <td class="muted small">{{ b.duration_seconds | duration }}</td>
+        <td>{{ b.claims_completed }} / {{ b.batch_total or '?' }}</td>
+        <td class="muted small">{{ b.submitted_by }}</td>
+        <td>
+          <a href="{{ url_for('batch_xlsx', seq=b.batch_seq) }}"
+             class="btn-primary-small">Download .xlsx</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small" style="margin-top:10px;">
+    Note: Batch exports are Excel (.xlsx) — CSV doesn't support multiple sheets.
+    Open in Excel/LibreOffice to browse one sheet per claim.
+  </p>
+  {% else %}
+    <p class="muted">No completed batches yet.</p>
+  {% endif %}
+</div>
+
+{# ----- Modal dialog: claims in a batch ----- #}
+<div id="batchModal" class="modal" hidden>
+  <div class="modal-backdrop" onclick="closeBatchModal()"></div>
+  <div class="modal-window">
+    <div class="modal-header">
+      <h3 id="batchModalTitle">Batch claims</h3>
+      <button class="modal-close" onclick="closeBatchModal()" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body" id="batchModalBody">
+      <p class="muted">Loading…</p>
+    </div>
+  </div>
+</div>
+
+<script>
+function escapeHtml(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function money(v){return v==null?'—':'Rs '+Number(v).toLocaleString('en-IN',{maximumFractionDigits:0});}
+function doctorReviewTriggered(claimed, deducted){
+  const c = Number(claimed) || 0;
+  const d = Number(deducted) || 0;
+  return c > 0 && (d / c) > 0.20;
+}
+function verdictLabel(v, claimed, deducted){
+  if (!v) return '—';
+  if (v === 'ACCEPTED_WITH_DEDUCTION') {
+    return doctorReviewTriggered(claimed, deducted)
+      ? "Doctor's Review Required"
+      : 'Accepted with Deduction';
+  }
+  if (v === 'NEEDS_INFO_FROM_HOSPITAL') return 'Need More Information from Hospital';
+  return v.replace(/_/g,' ');
+}
+function verdictClass(v, claimed, deducted){
+  if (v === 'ACCEPTED_WITH_DEDUCTION') {
+    return doctorReviewTriggered(claimed, deducted) ? 'verdict-review' : 'verdict-ok';
+  }
+  return 'verdict-info';
+}
+
+function openBatchModal(seq){
+  const modal = document.getElementById('batchModal');
+  const body  = document.getElementById('batchModalBody');
+  document.getElementById('batchModalTitle').textContent = 'Batch #' + seq + ' — claims';
+  body.innerHTML = '<p class="muted">Loading…</p>';
+  modal.hidden = false;
+  fetch('/api/batches/' + seq + '/claims', {credentials:'same-origin'})
+    .then(r => r.json())
+    .then(d => {
+      if (!d.claims || !d.claims.length) {
+        body.innerHTML = '<p class="muted">No claims recorded for this batch.</p>';
+        return;
+      }
+      let h = '<table class="data-table"><thead><tr>'
+            + '<th>Submitted (IST)</th><th>Verification ID</th><th>Claim</th>'
+            + '<th>Hospital</th><th>Verdict</th><th class="num">Claimed</th>'
+            + '<th class="num">Approved</th><th class="num">Deducted</th>'
+            + '</tr></thead><tbody>';
+      for (const c of d.claims) {
+        const pill = verdictClass(c.verdict, c.claimed, c.deducted);
+        h += '<tr>'
+           + '<td class="muted small">' + escapeHtml(c.submitted_at) + '</td>'
+           + '<td><a href="/verdicts/' + encodeURIComponent(c.verification_id) + '">'
+           +   escapeHtml(c.verification_id) + '</a></td>'
+           + '<td><strong>' + escapeHtml(c.claim_id) + '</strong></td>'
+           + '<td>' + escapeHtml(c.hospital_name || '—') + '</td>'
+           + '<td><span class="verdict-pill ' + pill + '">'
+           +   escapeHtml(verdictLabel(c.verdict, c.claimed, c.deducted)) + '</span></td>'
+           + '<td class="num">' + money(c.claimed) + '</td>'
+           + '<td class="num">' + money(c.approved) + '</td>'
+           + '<td class="num deducted-val">' + money(c.deducted) + '</td>'
+           + '</tr>';
+      }
+      h += '</tbody></table>';
+      body.innerHTML = h;
+    })
+    .catch(e => { body.innerHTML = '<p class="flash flash-error">'+escapeHtml(e.message)+'</p>'; });
+}
+function closeBatchModal(){ document.getElementById('batchModal').hidden = true; }
+
+document.querySelectorAll('.batch-link').forEach(a => {
+  a.addEventListener('click', e => {
+    e.preventDefault();
+    openBatchModal(a.dataset.batchSeq);
+  });
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeBatchModal();
+});
+</script>
+{% endblock %}

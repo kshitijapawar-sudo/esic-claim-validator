@@ -1,0 +1,28 @@
+{
+  "_comment": "NPPA (National Pharmaceutical Pricing Authority) medicine ceiling prices. Each pharmacy line is matched against this list (case-insensitive); if matched, the per-unit billed price must be <= max_rate_inr. Excess is deducted.",
+  "_source": "User-provided list (3 May 2026). Supersedes any earlier sample data.",
+  "version": "2026-05-03",
+
+  "items": [
+    {"code": "PARACETAMOL_500",   "full_name": "Paracetamol 500mg tablet",       "max_rate_inr":   2.0},
+    {"code": "PARACETAMOL_650",   "full_name": "Paracetamol 650mg tablet",       "max_rate_inr":   2.5},
+    {"code": "IBUPROFEN_400",     "full_name": "Ibuprofen 400mg tablet",         "max_rate_inr":   3.0},
+    {"code": "DICLOFENAC_50",     "full_name": "Diclofenac 50mg tablet",         "max_rate_inr":   3.5},
+    {"code": "OMEPRAZOLE_20",     "full_name": "Omeprazole 20mg capsule",        "max_rate_inr":   4.0},
+    {"code": "PANTOPRAZOLE_40",   "full_name": "Pantoprazole 40mg tablet",       "max_rate_inr":   5.0},
+    {"code": "METFORMIN_500",     "full_name": "Metformin 500mg tablet",         "max_rate_inr":   3.0},
+    {"code": "AMLODIPINE_5",      "full_name": "Amlodipine 5mg tablet",          "max_rate_inr":   3.0},
+    {"code": "ATENOLOL_50",       "full_name": "Atenolol 50mg tablet",           "max_rate_inr":   2.5},
+    {"code": "LOSARTAN_50",       "full_name": "Losartan 50mg tablet",           "max_rate_inr":   5.0},
+    {"code": "ASPIRIN_75",        "full_name": "Aspirin 75mg tablet",            "max_rate_inr":   1.5},
+    {"code": "CLOPIDOGREL_75",    "full_name": "Clopidogrel 75mg tablet",        "max_rate_inr":   8.0},
+    {"code": "ATORVASTATIN_10",   "full_name": "Atorvastatin 10mg tablet",       "max_rate_inr":   5.0},
+    {"code": "AMOXICILLIN_500",   "full_name": "Amoxicillin 500mg capsule",      "max_rate_inr":   8.0},
+    {"code": "AZITHROMYCIN_500",  "full_name": "Azithromycin 500mg tablet",      "max_rate_inr":  25.0},
+    {"code": "CIPROFLOXACIN_500", "full_name": "Ciprofloxacin 500mg tablet",     "max_rate_inr":  10.0},
+    {"code": "METRONIDAZOLE_400", "full_name": "Metronidazole 400mg tablet",     "max_rate_inr":   4.0},
+    {"code": "CETIRIZINE_10",     "full_name": "Cetirizine 10mg tablet",         "max_rate_inr":   2.0},
+    {"code": "MONTELUKAST_10",    "full_name": "Montelukast 10mg tablet",        "max_rate_inr":  12.0},
+    {"code": "SALBUTAMOL_INHALER","full_name": "Salbutamol 100mcg Inhaler",      "max_rate_inr": 120.0}
+  ]
+}

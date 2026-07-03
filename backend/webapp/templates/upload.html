@@ -1,0 +1,151 @@
+{% extends "layout.html" %}
+{% block title %}Upload Claim &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>Upload Claim</h1>
+  <p class="muted">Upload a single claim zip file. The system will unzip, filter
+    personal documents, analyze the in-scope files, and produce a verdict.</p>
+</div>
+
+<div class="card upload-card">
+  <form method="post" enctype="multipart/form-data" class="upload-form">
+    <div class="drop-zone" id="dropZone">
+      <span class="drop-icon">&#8682;</span>
+      <p><strong>Drop a .zip file here</strong> or click to choose</p>
+      <p class="muted small">Each zip should contain one claim's documents
+        (e.g. <code>460667_All_Documents.zip</code>).</p>
+      <input type="file" name="zipfile" accept=".zip" id="zipInput" required>
+    </div>
+    <div id="chosenFile" class="chosen-file muted"></div>
+    <button type="submit" class="btn-primary">Submit for Validation</button>
+  </form>
+</div>
+
+<div class="card system-status">
+  <h3>System Status</h3>
+  <p>
+    Active jobs: <strong>{{ system.active_count }}</strong>
+    (singles: {{ system.single_count }}, batches: {{ system.batch_count }}).
+  </p>
+  <p class="muted small">
+    Queue rules:
+    1 running + 1 queued single allowed, OR
+    1 batch + up to 2 queued singles. A batch submission requires the system to be idle.
+    {% if system.active_count > 0 %}
+      <a href="{{ url_for('running') }}">See running jobs &rarr;</a>
+    {% endif %}
+  </p>
+</div>
+
+<script>
+(function() {
+  const input = document.getElementById('zipInput');
+  const drop  = document.getElementById('dropZone');
+  const chosen = document.getElementById('chosenFile');
+  function show(f) {
+    if (f) chosen.innerHTML = 'Selected: <strong>' + f.name + '</strong> (' + (f.size/1024/1024).toFixed(1) + ' MB)';
+  }
+  input.addEventListener('change', e => show(e.target.files[0]));
+  ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.add('drag');
+  }));
+  ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.remove('drag');
+  }));
+  drop.addEventListener('drop', e => {
+    if (e.dataTransfer.files.length) {
+      input.files = e.dataTransfer.files;
+      show(e.dataTransfer.files[0]);
+    }
+  });
+})();
+</script>
+
+{# ----- Recent validated claims (last 50, paginated) ----- #}
+<div class="page-header" style="margin-top:32px;">
+  <h2 style="font-size:18px; margin:0;">Recently Validated Claims</h2>
+  <p class="muted">Last {{ total_rows }} of your most recent {% if current_user.role == 'admin' %}(all users){% endif %} validated claims. Click a verification ID to open its full verdict.</p>
+</div>
+
+<div class="card">
+  <div class="recent-toolbar">
+    <form method="get" class="per-page-form">
+      <label>
+        <span class="muted small">Per page:</span>
+        <select name="per_page" onchange="this.form.submit()">
+          {% for opt in page_options %}
+            <option value="{{ opt }}" {% if per_page == opt %}selected{% endif %}>{{ opt }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <input type="hidden" name="page" value="1">
+    </form>
+    <div class="muted small">
+      Showing {{ recent_rows|length }} of {{ total_rows }}
+      {% if n_pages > 1 %}&middot; page {{ page }} of {{ n_pages }}{% endif %}
+    </div>
+  </div>
+
+  {% if recent_rows %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Submitted (IST)</th>
+        <th>Verification ID</th>
+        <th>Claim</th>
+        <th>Hospital</th>
+        <th>Verdict</th>
+        <th class="num">Claimed</th>
+        <th class="num">Approved</th>
+        <th class="num">Deducted</th>
+        <th>Time taken</th>
+        <th>By</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in recent_rows %}
+      <tr>
+        <td class="muted small">{{ r.submitted_at | ist }}</td>
+        <td>
+          <a href="{{ url_for('verdict_view', vid=r.verification_id) }}">
+            {{ r.verification_id }}
+          </a>
+        </td>
+        <td><strong>{{ r.claim_id }}</strong></td>
+        <td>{{ r.hospital_name or '—' }}</td>
+        <td>
+          <span class="verdict-pill {{ r.verdict | verdict_class(r.total_claimed, r.total_deducted) }}">
+            {{ r.verdict | verdict_label(r.total_claimed, r.total_deducted) }}
+          </span>
+        </td>
+        <td class="num">Rs {{ '{:,.0f}'.format(r.total_claimed or 0) }}</td>
+        <td class="num">Rs {{ '{:,.0f}'.format(r.total_approved or 0) }}</td>
+        <td class="num deducted-val">Rs {{ '{:,.0f}'.format(r.total_deducted or 0) }}</td>
+        <td class="muted small">{{ r.duration_seconds | duration }}</td>
+        <td class="muted small">{{ r.submitted_by }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if n_pages > 1 %}
+  <div class="pager">
+    {% if page > 1 %}
+      <a class="btn-link-small" href="{{ url_for('upload_single', page=page-1, per_page=per_page) }}">&larr; Prev</a>
+    {% else %}
+      <span class="btn-link-small muted">&larr; Prev</span>
+    {% endif %}
+    <span class="muted small">Page {{ page }} of {{ n_pages }}</span>
+    {% if page < n_pages %}
+      <a class="btn-link-small" href="{{ url_for('upload_single', page=page+1, per_page=per_page) }}">Next &rarr;</a>
+    {% else %}
+      <span class="btn-link-small muted">Next &rarr;</span>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% else %}
+    <p class="muted">No claims validated yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

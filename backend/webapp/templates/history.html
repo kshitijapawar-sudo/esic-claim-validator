@@ -1,0 +1,170 @@
+{% extends "layout.html" %}
+{% block title %}History &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1>History</h1>
+  <p class="muted">
+    All past verifications. {% if current_user.role == 'admin' %}
+    You see runs by every user.{% else %}
+    You see only your own runs.{% endif %}
+  </p>
+</div>
+
+<div class="card">
+  <form method="get" class="filter-form">
+    <label>
+      <span>Claim ID</span>
+      <input type="text" name="claim_id" value="{{ filters.claim_id }}" placeholder="e.g. 460667">
+    </label>
+    <label>
+      <span>Hospital</span>
+      <input type="text" name="hospital" value="{{ filters.hospital }}" placeholder="e.g. Suyash">
+    </label>
+    <label>
+      <span>Verdict</span>
+      <select name="verdict">
+        <option value="">— all —</option>
+        <option value="ACCEPTED_WITH_DEDUCTION"
+          {% if filters.verdict == 'ACCEPTED_WITH_DEDUCTION' %}selected{% endif %}>Accepted with Deduction</option>
+        <option value="DOCTORS_REVIEW"
+          {% if filters.verdict == 'DOCTORS_REVIEW' %}selected{% endif %}>Doctor's Review Required</option>
+        <option value="NEEDS_INFO_FROM_HOSPITAL"
+          {% if filters.verdict == 'NEEDS_INFO_FROM_HOSPITAL' %}selected{% endif %}>Need More Information from Hospital</option>
+      </select>
+    </label>
+    <label>
+      <span>Since</span>
+      <input type="date" name="since" value="{{ filters.since }}">
+    </label>
+    <label>
+      <span>Until</span>
+      <input type="date" name="until" value="{{ filters.until }}">
+    </label>
+    <label>
+      <span>Deduction %</span>
+      <select name="ded_pct">
+        <option value=""    {% if not filters.ded_pct      %}selected{% endif %}>— any —</option>
+        <option value="lt20" {% if filters.ded_pct == 'lt20' %}selected{% endif %}>Less than 20%</option>
+        <option value="gt20" {% if filters.ded_pct == 'gt20' %}selected{% endif %}>More than 20%</option>
+      </select>
+    </label>
+    <div class="filter-buttons">
+      <button type="submit" class="btn-primary-small">Filter</button>
+      <a href="{{ url_for('history') }}" class="btn-link-small">Clear</a>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  {% if rows %}
+  {% if current_user.role == 'admin' %}
+  <form method="post" action="{{ url_for('admin_delete_verdicts') }}" id="deleteForm"
+        autocomplete="off" onsubmit="return confirmDelete()">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <div class="muted small" id="selectionInfo">No claims selected</div>
+      <button type="submit" class="btn-primary-small" id="deleteBtn" disabled
+              style="background:#b00020;">Delete selected</button>
+    </div>
+  {% endif %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        {% if current_user.role == 'admin' %}
+        <th style="width:28px;">
+          <input type="checkbox" id="selectAll" title="Select all on this page">
+        </th>
+        {% endif %}
+        <th>Submitted (IST)</th>
+        <th>Verification ID</th>
+        <th>Claim</th>
+        <th>Hospital</th>
+        <th>Verdict</th>
+        <th class="num">Claimed</th>
+        <th class="num">Approved</th>
+        <th class="num">Deducted</th>
+        <th>Time taken</th>
+        <th>By</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        {% if current_user.role == 'admin' %}
+        <td>
+          <input type="checkbox" name="vid" value="{{ r.verification_id }}"
+                 form="deleteForm" class="row-check">
+        </td>
+        {% endif %}
+        <td class="muted small">{{ r.submitted_at | ist }}</td>
+        <td>
+          <a href="{{ url_for('verdict_view', vid=r.verification_id) }}">
+            {{ r.verification_id }}
+          </a>
+        </td>
+        <td><strong>{{ r.claim_id }}</strong></td>
+        <td>{{ r.hospital_name or '—' }}</td>
+        <td>
+          <span class="verdict-pill {{ r.verdict | verdict_class(r.total_claimed, r.total_deducted) }}">
+            {{ r.verdict | verdict_label(r.total_claimed, r.total_deducted) }}
+          </span>
+        </td>
+        <td class="num">Rs {{ '{:,.0f}'.format(r.total_claimed or 0) }}</td>
+        <td class="num">Rs {{ '{:,.0f}'.format(r.total_approved or 0) }}</td>
+        <td class="num deducted-val">Rs {{ '{:,.0f}'.format(r.total_deducted or 0) }}</td>
+        <td class="muted small">{{ r.duration_seconds | duration }}</td>
+        <td class="muted small">{{ r.submitted_by }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if current_user.role == 'admin' %}
+  </form>
+  <p class="muted small" style="margin-top:10px;">
+    {{ rows|length }} row(s) shown (max 500).
+    Deleted verdicts are archived as JSON files in <code>data/output/archive/</code>.
+    To restore, copy the JSON file back into <code>data/output/verdicts/</code> and restart the app.
+  </p>
+  <script>
+  (function() {
+    const selectAll = document.getElementById('selectAll');
+    const checks    = document.querySelectorAll('.row-check');
+    const info      = document.getElementById('selectionInfo');
+    const btn       = document.getElementById('deleteBtn');
+    // Always start with nothing selected (browser back/forward may restore
+    // form state by position; clear it explicitly).
+    function clearAll() {
+      if (selectAll) selectAll.checked = false;
+      checks.forEach(c => { c.checked = false; });
+    }
+    function refresh() {
+      const n = document.querySelectorAll('.row-check:checked').length;
+      info.textContent = n === 0 ? 'No claims selected'
+                                 : n + ' claim' + (n === 1 ? '' : 's') + ' selected';
+      btn.disabled = (n === 0);
+    }
+    clearAll();
+    // Also clear if the page is restored from bfcache (Safari/Firefox).
+    window.addEventListener('pageshow', e => {
+      if (e.persisted) { clearAll(); refresh(); }
+    });
+    selectAll.addEventListener('change', e => {
+      checks.forEach(c => { c.checked = e.target.checked; });
+      refresh();
+    });
+    checks.forEach(c => c.addEventListener('change', refresh));
+    refresh();
+  })();
+  function confirmDelete() {
+    const n = document.querySelectorAll('.row-check:checked').length;
+    return confirm('Delete ' + n + ' file(s)?');
+  }
+  </script>
+  {% else %}
+  <p class="muted small" style="margin-top:10px;">{{ rows|length }} row(s) shown (max 500).</p>
+  {% endif %}
+  {% else %}
+    <p class="muted">No verifications match the current filters.</p>
+  {% endif %}
+</div>
+{% endblock %}

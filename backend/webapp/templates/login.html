@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% block title %}Sign in &middot; ESIC Claim Validator{% endblock %}
+
+{% block content %}
+<div class="login-wrap">
+  <div class="login-card">
+    <div class="login-brand">
+      <div class="login-shield">&#9876;</div>
+      <h1>ESIC Claim Validator</h1>
+      <p>Rule-Based, Zero Hallucination</p>
+    </div>
+
+    <form method="post" class="login-form" autocomplete="off">
+      <label>
+        <span>Username</span>
+        <input type="text" name="username" required autofocus>
+      </label>
+      <label>
+        <span>Password</span>
+        <input type="password" name="password" required>
+      </label>
+      <button type="submit">Sign in</button>
+    </form>
+
+    <p class="login-help">
+      Use your assigned <strong>admin</strong> or <strong>operator</strong> credentials.
+      Forgot your password? Contact the system administrator.
+    </p>
+  </div>
+</div>
+{% endblock %}

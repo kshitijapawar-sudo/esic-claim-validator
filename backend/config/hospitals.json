@@ -1,0 +1,63 @@
+{
+  "_comment": "Authorized hospital list with NABH accreditation flag. nabh=true -> use NABH column in CGHS sheet; nabh=false -> Non-NABH column. If the hospital extracted from the bill doesn't match anything below, the claim defaults to nabh=false (Non-NABH) per user policy (18 May 2026).",
+  "version": "2026-05-18",
+  "default_when_not_matched": {
+    "nabh": false
+  },
+  "authorized": [
+    {
+      "primary": "ESIS VASHI",
+      "nabh": false,
+      "aliases": [
+        "ESI VASHI",
+        "ESIC VASHI"
+      ]
+    },
+    {
+      "primary": "DR. D. Y. PATIL HOSPITAL AND RESEARCH CENTRE",
+      "nabh": true,
+      "aliases": [
+        "DY PATIL HOSPITAL"
+      ]
+    },
+    {
+      "primary": "M. L. DHAWALE MEMORIAL TRUST HOSPITAL",
+      "nabh": true,
+      "aliases": []
+    },
+    {
+      "primary": "FORTIS HOSPITAL LTD",
+      "nabh": true,
+      "aliases": [
+        "FORTIS HOSPITAL"
+      ]
+    },
+    {
+      "primary": "SHREE HOSPITAL",
+      "nabh": false,
+      "aliases": []
+    },
+    {
+      "primary": "SHREE SAI MULTI SPECIALITY HOSPITAL",
+      "nabh": false,
+      "aliases": [
+        "SHREE SAI HOSPITAL"
+      ]
+    },
+    {
+      "primary": "SUYASH HOSPITAL",
+      "nabh": false,
+      "aliases": [
+        "SUYASH HOSPITAL SEAWOODS",
+        "SUYASH"
+      ]
+    },
+    {
+      "primary": "INFIGO EYE CARE HOSPITALS",
+      "nabh": false,
+      "aliases": [
+        "INFIGO EYE CARE"
+      ]
+    }
+  ]
+}
