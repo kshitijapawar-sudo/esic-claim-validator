@@ -44,6 +44,10 @@ DISPOSABLE_PATTERNS = [
     "iv cannula",
     "venflon",
     "cannula",
+    "canula",
+    "threeway",
+    "fixter",
+    "fixator",
     # IV administration sets
     "iv set",
     "infusion set",
@@ -56,7 +60,6 @@ DISPOSABLE_PATTERNS = [
     "foley catheter",
     "catheter tip",
     "catheter",
-    # Suction / airway
     "suction catheter",
     "suction tube",
     "oxygen mask",
@@ -213,6 +216,7 @@ ANTIBIOTIC_PATTERNS = [
     "tigecycline",
     "cefoprox",
     "zobapime",
+    "ui"
 ]
 
 
@@ -318,7 +322,22 @@ COMMON_ALIASES = {
     "chest x-ray": "RI034",
     "x-ray chest": "RI034",
     "xray chest": "RI034",
-    "chest xray": "RI034"
+    "chest xray": "RI034",
+    "anti hcv": "LB043",
+    "hcv": "LB043",
+    "australia antigen": "LB042",
+    "hbsag": "LB042",
+    "bleeding clotting time": "LB019",
+    "bleeding & clotting time": "LB019",
+    "kidney function tests": "LB122",
+    "kidney function test": "LB122",
+    "kft": "LB122",
+    "renal function tests": "LB122",
+    "renal function test": "LB122",
+    "rft": "LB122",
+    "liver function tests": "LB124",
+    "liver function test": "LB124",
+    "lft": "LB124"
 }
 
 ABBREVIATIONS = {
@@ -363,46 +382,45 @@ def get_word_overlap_ratio(sub_phrase: str, full_phrase: str) -> float:
     return matched / len(sub_words)
 
 def load_cghs_rules(rule_set: str) -> list:
-    db_path = CGHS_NEW_DB_PATH if "new" in rule_set.lower() else CGHS_OLD_DB_PATH
-    if not os.path.exists(db_path):
-        print(f"CGHS database not found at {db_path}")
-        return []
+    primary_db = CGHS_NEW_DB_PATH if "new" in rule_set.lower() else CGHS_OLD_DB_PATH
+    secondary_db = CGHS_OLD_DB_PATH if "new" in rule_set.lower() else CGHS_NEW_DB_PATH
     
     rules_dict = {}
-    try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT cghs_code, procedure_name, rate_non_nabh_inr, rate_nabh_inr 
-            FROM cghs_items 
-            WHERE procedure_name IS NOT NULL;
-        """)
-        
-        for code, name, non_nabh, nabh in cursor.fetchall():
-            name_clean = name.strip()
-            name_lower = name_clean.lower()
-            
-            rate_non = non_nabh or 0.0
-            rate_nab = nabh or 0.0
-            
-            # Key on code if unique, otherwise fallback to name_lower
-            key = code if (code and code.strip()) else name_lower
-            
-            if key in rules_dict:
-                rules_dict[key]["non_nabh"] = max(rules_dict[key]["non_nabh"], rate_non)
-                rules_dict[key]["nabh"] = max(rules_dict[key]["nabh"], rate_nab)
-            else:
-                rules_dict[key] = {
-                    "code": code or "N/A",
-                    "name": name_clean,
-                    "name_lower": name_lower,
-                    "non_nabh": rate_non,
-                    "nabh": rate_nab
-                }
-        conn.close()
-    except Exception as e:
-        print(f"Error loading CGHS rules from {db_path}: {e}")
-        
+    
+    def load_from_db(db_path, is_primary):
+        if not os.path.exists(db_path):
+            return
+        try:
+            conn = sqlite3.connect(db_path)
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT cghs_code, procedure_name, rate_non_nabh_inr, rate_nabh_inr 
+                FROM cghs_items 
+                WHERE procedure_name IS NOT NULL;
+            """)
+            for code, name, non_nabh, nabh in cursor.fetchall():
+                name_clean = name.strip()
+                name_lower = name_clean.lower()
+                rate_non = non_nabh or 0.0
+                rate_nab = nabh or 0.0
+                key = code if (code and code.strip()) else name_lower
+                
+                if is_primary or key not in rules_dict:
+                    rules_dict[key] = {
+                        "code": code or "N/A",
+                        "name": name_clean,
+                        "name_lower": name_lower,
+                        "non_nabh": rate_non,
+                        "nabh": rate_nab
+                    }
+            conn.close()
+        except Exception as e:
+            print(f"Error loading CGHS rules from {db_path}: {e}")
+
+    # Load secondary first, then primary, so primary overwrites/takes precedence
+    load_from_db(secondary_db, is_primary=False)
+    load_from_db(primary_db, is_primary=True)
+    
     return list(rules_dict.values())
 
 def match_cghs_procedure(bill_desc: str, rules: list, threshold: float = 0.8) -> tuple:

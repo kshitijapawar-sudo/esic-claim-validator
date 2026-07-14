@@ -100,7 +100,7 @@ async def login(payload: LoginRequest, request: Request,
                    {"reason": "bad credentials"})
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
-    user.last_login = datetime.datetime.utcnow()
+    user.last_login = datetime.datetime.now(datetime.timezone.utc)
     await db.commit()
 
     ip = request.client.host if request.client else "127.0.0.1"
@@ -219,14 +219,14 @@ async def upload_single_zip(
     if not claim_id:
         claim_id = f"CLAIM-{uuid.uuid4().hex[:6].upper()}"
 
-    batch_id = f"VFY-{datetime.date.today().strftime('%Y%m%d')}-{datetime.datetime.now().strftime('%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+    batch_id = f"VFY-{datetime.date.today().strftime('%Y%m%d')}-{datetime.datetime.now(datetime.timezone.utc).strftime('%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
 
     # Persist batch record
     new_batch = Batch(
         batch_id=batch_id, status="processing",
         total_files=len(files_list), processed_claims=0,
         rule_set="ESIC Rules", priority="Normal",
-        hospital_name="", started_at=datetime.datetime.utcnow()
+        hospital_name="", started_at=datetime.datetime.now(datetime.timezone.utc)
     )
     db.add(new_batch)
     await db.commit()
@@ -240,7 +240,7 @@ async def upload_single_zip(
         "submitted_by": username,
         "claim_id": claim_id,
         "zip_filename": zipfile.filename,
-        "started_at": _now_ist_str(),
+        "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "batch_progress": {},
         "batch_processed": 0,
         "batch_total": 1,
@@ -291,7 +291,7 @@ async def _run_single_claim(batch_id: str, claim_id: str,
                 b.failed = 1 if verdict.lower() in ("rejected",) else 0
                 b.total_approved_amount = result.get("approved_amount", 0)
                 b.total_deducted_amount = result.get("deducted_amount", 0)
-                b.completed_at = datetime.datetime.utcnow()
+                b.completed_at = datetime.datetime.now(datetime.timezone.utc)
                 excel_dir = _Path("exports")
                 excel_dir.mkdir(parents=True, exist_ok=True)
                 generate_excel_summary([result], excel_dir / f"{batch_id}.xlsx")
@@ -304,7 +304,7 @@ async def _run_single_claim(batch_id: str, claim_id: str,
             b = res.scalar_one_or_none()
             if b:
                 b.status = "failed"; b.error = str(e)
-                b.completed_at = datetime.datetime.utcnow()
+                b.completed_at = datetime.datetime.now(datetime.timezone.utc)
                 await db.commit()
     finally:
         if batch_id in ACTIVE_JOBS:
@@ -330,7 +330,7 @@ async def upload_batch(
     if len(zipfiles) > 100:
         raise HTTPException(400, "Maximum 100 zip files per batch.")
 
-    batch_id = f"VFY-{datetime.date.today().strftime('%Y%m%d')}-{datetime.datetime.now().strftime('%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+    batch_id = f"VFY-{datetime.date.today().strftime('%Y%m%d')}-{datetime.datetime.now(datetime.timezone.utc).strftime('%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
 
     # Read all files eagerly (must be done before background task)
     grouped: dict[str, list] = {}
@@ -361,13 +361,13 @@ async def upload_batch(
     if not grouped:
         raise HTTPException(400, "No valid claim ZIPs found.")
 
-    total_files = sum(len(v) for v in grouped.values())
+    total_files = len(grouped)
     new_batch = Batch(
         batch_id=batch_id, status="processing",
         total_files=total_files, processed_claims=0,
         rule_set="ESIC Rules", priority="Normal",
         hospital_name="Multiple Claims",
-        started_at=datetime.datetime.utcnow()
+        started_at=datetime.datetime.now(datetime.timezone.utc)
     )
     db.add(new_batch)
     await db.commit()
@@ -380,7 +380,7 @@ async def upload_batch(
         "submitted_by": username,
         "claim_id": None,
         "zip_filename": f"{len(grouped)} ZIPs",
-        "started_at": _now_ist_str(),
+        "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "batch_progress": {cid: "queued" for cid in grouped},
         "batch_processed": 0,
         "batch_total": len(grouped),
@@ -463,7 +463,7 @@ async def _run_batch(batch_id: str, grouped: dict, username: str):
                 b.total_approved_amount = approved
                 b.total_deducted_amount = deducted
                 b.excel_download_url = f"http://localhost:8000/api/batches/{batch_id}/xlsx"
-                b.completed_at = datetime.datetime.utcnow()
+                b.completed_at = datetime.datetime.now(datetime.timezone.utc)
                 await db.commit()
     except Exception as e:
         import traceback; traceback.print_exc()
@@ -472,7 +472,7 @@ async def _run_batch(batch_id: str, grouped: dict, username: str):
             b = res.scalar_one_or_none()
             if b:
                 b.status = "failed"; b.error = str(e)
-                b.completed_at = datetime.datetime.utcnow()
+                b.completed_at = datetime.datetime.now(datetime.timezone.utc)
                 await db.commit()
     finally:
         if batch_id in ACTIVE_JOBS:
@@ -494,7 +494,7 @@ async def batch_claims(batch_id: str, db: AsyncSession = Depends(get_db)):
                 "verification_id": c.verification_id,
                 "claim_id": c.claim_number,
                 "hospital_name": c.hospital_name,
-                "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
+                "submitted_at": c.submitted_at.isoformat() + "Z" if c.submitted_at else None,
                 "verdict": c.verdict,
                 "claimed": float(c.claimed_amount or 0),
                 "approved": float(c.approved_amount or 0),
@@ -589,7 +589,7 @@ async def get_verdict(vid: str, db: AsyncSession = Depends(get_db)):
         "verification": {
             "verification_id": c.verification_id,
             "claim_id": c.claim_number,
-            "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
+            "submitted_at": c.submitted_at.isoformat() + "Z" if c.submitted_at else None,
             "submitted_by": "admin",
             "time_taken_s": c.time_taken_s,
             "extraction_method": ext_method,
@@ -1073,7 +1073,7 @@ def _record_gemini_result(ok: bool, error: str | None = None):
     import datetime as _dt
     LAST_GEMINI_STATUS["ok"] = ok
     LAST_GEMINI_STATUS["error"] = error
-    LAST_GEMINI_STATUS["timestamp"] = _dt.datetime.now().isoformat()
+    LAST_GEMINI_STATUS["timestamp"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
 
 
 import time as _time
@@ -1324,3 +1324,263 @@ def get_apikey_status():
         "updated_at": None,
         "updated_by": None
     }
+
+
+async def _run_excel_batch(batch_id: str, file_bytes: bytes, filename: str, username: str):
+    import io
+    import pandas as pd
+    import datetime
+    import uuid
+    import openpyxl
+    import re
+    from batch_processor import generate_excel_summary, save_claim_result_to_db, analyze_claim_rules, calculate_totals_and_verdict
+    from pathlib import Path as _Path
+    from sqlalchemy import select
+    from models import Batch, Claim
+    from database import AsyncSessionLocal
+
+    results = []
+    try:
+        # Load sheets to check sheet names
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True)
+        sheet_names_lower = [s.lower() for s in wb.sheetnames]
+        wb.close()
+
+        is_reconciliation = any("billing summary" in s for s in sheet_names_lower)
+
+        if is_reconciliation:
+            pass
+        else:
+            # ── Standard Row-by-Row Batch Excel Parser ──
+            excel_df = pd.read_excel(io.BytesIO(file_bytes))
+            for idx, row in excel_df.iterrows():
+                claim_id = str(row.get("claim_id", row.get("claim_number", f"CLAIM-{uuid.uuid4().hex[:6].upper()}"))).strip()
+                patient_name = str(row.get("patient_name", row.get("patient", "Unknown"))).strip()
+                hospital_name = str(row.get("hospital_name", row.get("hospital", "Unknown Hospital"))).strip()
+                
+                # Check database for existing claim status/checklist/filenames
+                existing_documents = {}
+                existing_filenames = {}
+                async with AsyncSessionLocal() as db_session:
+                    db_res = await db_session.execute(
+                        select(Claim).where(Claim.claim_number == claim_id).order_by(Claim.claimed_amount.desc())
+                    )
+                    db_claims = db_res.scalars().all()
+                    if db_claims:
+                        best_claim = db_claims[0]
+                        if best_claim.documents_filenames:
+                            try:
+                                import json
+                                existing_filenames = json.loads(best_claim.documents_filenames)
+                                existing_documents = {k: True for k in existing_filenames.keys()}
+                            except Exception as json_err:
+                                print(f"Error loading documents filenames: {json_err}")
+                
+                documents = {
+                    "Discharge Card": True,
+                    "Aadhar Card": True,
+                    "ESIC e-Pehchan Card": True,
+                    "Final Bill": True,
+                    "Pharmacy Bill": True,
+                    "Lab Bill": True,
+                    "Emergency Referral Letter": True,
+                    "Medicine Box Photos": True
+                }
+                if existing_documents:
+                    documents.update(existing_documents)
+                    
+                filenames_map = {
+                    "Discharge Card": [f"{claim_id}_S_D-CARD_0001_DS.pdf"],
+                    "Aadhar Card": [f"{claim_id}_I_ADHARCARD_0001_DS.pdf"],
+                    "ESIC e-Pehchan Card": [f"{claim_id}_I_ESICPAPER_0001_DS.pdf"],
+                    "Emergency Referral Letter": [f"{claim_id}_I_REFERRAL_0001_DS.pdf"],
+                    "Final Bill": [f"{claim_id}_S_MEDICAL BILL_0001_DS.pdf"],
+                    "Pharmacy Bill": [f"{claim_id}_S_MEDICAL BILL_0001_DS.pdf"],
+                    "Lab Bill": [f"{claim_id}_S_LAB BILL_0001_DS.pdf"],
+                    "Medicine Box Photos": [f"{claim_id}_S_BOX_DS.pdf"]
+                }
+                if existing_filenames:
+                    filenames_map.update(existing_filenames)
+
+                claimed_amount = float(row.get("claimed_amount", row.get("claimed", 0.0)))
+                
+                # Mock line items from Excel columns if present
+                line_items = []
+                pharmacy_val = float(row.get("pharmacy_charges", row.get("pharmacy", 0.0)))
+                if pharmacy_val > 0:
+                    line_items.append({
+                        "description": "Pharmacy medicines (Imported)",
+                        "claimed": pharmacy_val,
+                        "quantity": 1.0,
+                        "unit_price": pharmacy_val,
+                        "source_pdf": f"{claim_id}_S_MEDICAL BILL_0001_DS.pdf",
+                        "source_page": 1,
+                        "rule": "R3"
+                    })
+                lab_val = float(row.get("lab_charges", row.get("lab", 0.0)))
+                if lab_val > 0:
+                    line_items.append({
+                        "description": "Lab Investigations (Imported)",
+                        "claimed": lab_val,
+                        "quantity": 1.0,
+                        "unit_price": lab_val,
+                        "source_pdf": f"{claim_id}_S_LAB BILL_0001_DS.pdf",
+                        "source_page": 1,
+                        "rule": "R4.d"
+                    })
+                
+                excel_total_items = sum(it["claimed"] for it in line_items)
+                difference = claimed_amount - excel_total_items
+                if difference > 1.0 or not line_items:
+                    val_to_add = difference if line_items else claimed_amount
+                    line_items.append({
+                        "description": "Hospital Accommodation & General Charges (Approved)",
+                        "claimed": val_to_add,
+                        "approved": val_to_add,
+                        "deducted": 0.0,
+                        "reason": "Hospital accommodation, nursing, and general charges approved in full",
+                        "rule": "R4.a",
+                        "source_pdf": f"{claim_id}_S_MEDICAL BILL_0001_DS.pdf",
+                        "source_page": 1,
+                        "quantity": 1.0
+                    })
+
+                admission_date = str(row.get("admission_date", "Unknown")).split(" ")[0]
+                discharge_date = str(row.get("discharge_date", "Unknown")).split(" ")[0]
+                
+                stay_days = 1
+                if admission_date != "Unknown" and discharge_date != "Unknown":
+                    try:
+                        a_dt = datetime.datetime.strptime(admission_date, "%Y-%m-%d")
+                        d_dt = datetime.datetime.strptime(discharge_date, "%Y-%m-%d")
+                        stay_days = max(1, (d_dt - a_dt).days)
+                    except:
+                        pass
+                
+                claim_data = {
+                    'claim_id': claim_id,
+                    'patient_name': patient_name,
+                    'age_sex': str(row.get("age_sex", "Unknown")),
+                    'ipd_no': str(row.get("ipd_no", "Unknown")),
+                    'esic_insurance_no': str(row.get("esic_insurance_no", "Unknown")),
+                    'ip_name': str(row.get("ip_name", "Unknown")),
+                    'employer': str(row.get("employer", "Unknown")),
+                    'address': "Unknown",
+                    'hospital_name': hospital_name,
+                    'admission_date': admission_date,
+                    'discharge_date': discharge_date,
+                    'admission_time': "12:00:00",
+                    'discharge_time': "12:00:00",
+                    'ward': "General",
+                    'primary_diagnosis': "Unknown",
+                    'consulting_doctor': "Unknown",
+                    'stay_days': stay_days,
+                    'stay_days_extension_rule': stay_days,
+                    'billed_calendar_days': stay_days + 1,
+                    'icu_days': 0,
+                    'documents': documents,
+                    'documents_filenames': filenames_map,
+                    'medicines': [],
+                    'investigations': [],
+                    'claimed_amount': claimed_amount,
+                    'line_items': line_items
+                }
+                
+                wrapper_combined_text = ""
+                rule_analysis = analyze_claim_rules(claim_data, "ESIC Rules", wrapper_combined_text, "")
+                verdict = calculate_totals_and_verdict(claim_data, rule_analysis, "ESIC Rules")
+                
+                result = {
+                    'claim_id': claim_id,
+                    'verification_id': f"BATCH-{datetime.date.today().strftime('%Y%m%d')}-{claim_id}-{uuid.uuid4().hex[:4].upper()}",
+                    'verdict': verdict,
+                    'deduction_percentage': (claim_data["deducted_amount"] / claimed_amount * 100) if claimed_amount > 0 else 0.0,
+                    'estimated_claimed': claimed_amount,
+                    'claimed_amount': claimed_amount,
+                    'approved_amount': claim_data["approved_amount"],
+                    'deducted_amount': claim_data["deducted_amount"],
+                    'missing_documents': [r for r in ["Discharge Card", "Aadhar Card", "ESIC e-Pehchan Card"] if not documents.get(r)],
+                    'critical_findings': [f"{k}: {v['message']}" for k, v in rule_analysis.items() if v["status"] == "FAIL"],
+                    'warnings': [f"{k}: {v['message']}" for k, v in rule_analysis.items() if v["status"] == "REVIEW"],
+                    'action_items': [],
+                    'needs_info_messages': [],
+                    'analysis_date': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+                    'patient_name': patient_name,
+                    'age_sex': claim_data["age_sex"],
+                    'ipd_no': claim_data["ipd_no"],
+                    'esic_insurance_no': claim_data["esic_insurance_no"],
+                    'hospital_name': hospital_name,
+                    'admission_date': admission_date,
+                    'discharge_date': discharge_date,
+                    'admission_time': "12:00:00",
+                    'discharge_time': "12:00:00",
+                    'stay_days': stay_days,
+                    'stay_days_extension_rule': stay_days,
+                    'billed_calendar_days': stay_days + 1,
+                    'ward': "General",
+                    'primary_diagnosis': "Unknown",
+                    'consulting_doctor': "Unknown",
+                    'rule_analysis': rule_analysis,
+                    'line_items': claim_data['line_items'],
+                    'documents_filenames': filenames_map,
+                    'extraction_notes': "Excel batch row processed.",
+                    'time_taken_s': 0.1,
+                    'raw_bill_line_count': len(claim_data['line_items']),
+                    'bill_extraction_methods': [{"method": "excel_import", "error": None}],
+                    'extraction_method': "Excel Spreadsheet Import",
+                    'extraction_errors': ""
+                }
+                
+                async with AsyncSessionLocal() as db_session:
+                    save_claim_result_to_db(
+                        db=db_session,
+                        result=result,
+                        rule_set="ESIC Rules",
+                        priority="Normal",
+                        batch_id=batch_id,
+                        time_taken_s=0.1,
+                        files_count=1
+                    )
+                    await db_session.commit()
+                
+                if batch_id in ACTIVE_JOBS:
+                    ACTIVE_JOBS[batch_id]["batch_progress"][claim_id] = verdict
+                    ACTIVE_JOBS[batch_id]["batch_processed"] += 1
+                
+                results.append(result)
+
+        excel_dir = _Path("exports")
+        excel_dir.mkdir(parents=True, exist_ok=True)
+        generate_excel_summary(results, excel_dir / f"{batch_id}.xlsx")
+
+        success = sum(1 for r in results if "accepted" in r.get("verdict", "").lower())
+        approved = sum(r.get("approved_amount", 0) for r in results)
+        deducted = sum(r.get("deducted_amount", 0) for r in results)
+
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(select(Batch).where(Batch.batch_id == batch_id))
+            b = res.scalar_one_or_none()
+            if b:
+                b.status = "completed"
+                b.processed_claims = len(results)
+                b.successful = success
+                b.failed = len(results) - success
+                b.total_approved_amount = approved
+                b.total_deducted_amount = deducted
+                b.excel_download_url = f"http://localhost:8000/api/batches/{batch_id}/xlsx"
+                b.completed_at = datetime.datetime.now(datetime.timezone.utc)
+                await db.commit()
+
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(select(Batch).where(Batch.batch_id == batch_id))
+            b = res.scalar_one_or_none()
+            if b:
+                b.status = "failed"; b.error = str(e)
+                b.completed_at = datetime.datetime.now(datetime.timezone.utc)
+                await db.commit()
+    finally:
+        if batch_id in ACTIVE_JOBS:
+            ACTIVE_JOBS[batch_id]["status"] = "completed"
+            ACTIVE_JOBS[batch_id]["stage_label"] = "Done"

@@ -6,7 +6,7 @@ import time
 import threading
 
 OCR_SEMAPHORE = threading.Semaphore(4)
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 import fitz
 import pytesseract
 from PIL import Image
@@ -199,161 +199,76 @@ def classify_document(filename: str, text: str) -> str:
         
     return "Other Document"
 
-def extract_patient_details_with_gemini(text: str) -> dict | None:
+def extract_patient_details_with_gemini(text: str, is_nabh: bool | None = None) -> dict | None:
+    """Local replacement: uses Python algorithm + optional Ollama instead of Gemini."""
     try:
-        from api_extras import call_gemini
-        system_instruction = (
-            "You are an expert medical data extractor. Extract patient details from the provided clinical text. "
-            "Return ONLY a JSON object. Do not include markdown code fences or any conversational text.\n"
-            "Required Fields:\n"
-            "- patient_name (clean name, title case, no salutations Mr/Mrs/Dr)\n"
-            "- admission_date (format YYYY-MM-DD, extract from admission info)\n"
-            "- discharge_date (format YYYY-MM-DD, extract from discharge info)\n"
-            "- age_sex (e.g. '45 / Male' or '30 / F')\n"
-            "- ipd_no (IPD number/registration number)\n"
-            "- esic_insurance_no (ESIC Insurance/IP number, usually 10-17 digits)\n"
-            "- ward (General, ICU, HDU, Semi-Private, Private)\n"
-            "- primary_diagnosis (primary clinical condition)\n"
-            "- consulting_doctor (doctor name)\n"
-            "- hospital_name (name of hospital)"
-        )
-        prompt = f"Medical text:\n{text}"
-        res = call_gemini(prompt, system_instruction)
-        if res:
-            cleaned = res.strip().replace("```json", "").replace("```", "").strip()
-            return json.loads(cleaned)
+        from local_extractor import extract_patient_details_local
+        result = extract_patient_details_local(text, is_nabh=is_nabh)
+        if result and result.get("patient_name") not in (None, "Unknown"):
+            return result
     except Exception as e:
-        print(f"Gemini patient extraction failed: {e}")
+        print(f"Local patient extraction failed: {e}")
     return None
 
 def summarize_bill_extraction(bill_extraction_methods: list) -> tuple[str, str]:
     """
     Reduce the per-document extraction method list (set in process_claims_group)
-    to a single summary string + a combined error string, shared by the DB
-    write, the Verification Report sheet, and the Summary Dashboard sheet.
+    to a single summary string + a combined error string.
     Returns (method_summary, error_summary).
     """
     if not bill_extraction_methods:
         return "N/A", ""
+    methods_used = {m.get("method", "local_algo") for m in bill_extraction_methods}
     fallback_entries = [m for m in bill_extraction_methods if m.get("method") == "regex_fallback"]
+    ollama_entries  = [m for m in bill_extraction_methods if m.get("method") == "ollama"]
     if len(fallback_entries) == len(bill_extraction_methods):
-        method_summary = "Regex fallback (AI extraction unavailable)"
+        method_summary = "Regex fallback (local algorithm could not parse)"
+    elif ollama_entries and len(ollama_entries) == len(bill_extraction_methods):
+        method_summary = "Ollama (local LLM)"
+    elif ollama_entries:
+        method_summary = "Local Algorithm (Ollama + Python regex)"
     elif fallback_entries:
-        method_summary = "Gemini (partial fallback on some documents)"
+        method_summary = "Local Algorithm (partial regex fallback)"
     else:
-        method_summary = "Gemini"
+        method_summary = "Local Algorithm (Python)"
     reasons = sorted({m.get("error") for m in fallback_entries if m.get("error")})
     error_summary = "; ".join(reasons)
     return method_summary, error_summary
 
 
-def extract_bill_data_with_gemini_vision(page_images: list, filename: str = "") -> dict | None:
+def extract_bill_data_with_gemini_vision(page_images: list, filename: str = "",
+                                          is_nabh: bool | None = None) -> dict | None:
     """
-    Same extraction as extract_bill_data_with_gemini, but sends the actual rendered page
-    images to Gemini instead of pre-OCR'd text. This avoids losing information to OCR
-    mangling dense multi-column bill tables before the model ever sees them - Gemini reads
-    the table visually, the way a human would, instead of untangling already-scrambled text.
+    Local vision extraction: sends rendered page images to Ollama vision model (if enabled).
+    Falls through to None if Ollama is not enabled or images are empty.
     """
     if not page_images:
         return None
-    # Cap how many images we send per call: keeps payload size and latency reasonable,
-    # and bill tables are rarely spread across more than this many scanned pages at once.
-    MAX_IMAGES_PER_CALL = 12
-    images = page_images[:MAX_IMAGES_PER_CALL]
     try:
-        from api_extras import call_gemini
-        system_instruction = (
-            "You are a strict medical bill parser. You are given one or more photographs/scans of "
-            "pages from a hospital or pharmacy bill, in page order. Read the itemized table(s) directly "
-            "from the images - do not guess from typical bill formats, read what is actually printed.\n"
-            "Return ONLY a JSON object. Do not include markdown code fences.\n"
-            "Required Fields:\n"
-            "- patient_name (clean name)\n"
-            "- hospital_name (hospital name)\n"
-            "- admission_date (format YYYY-MM-DD)\n"
-            "- discharge_date (format YYYY-MM-DD)\n"
-            "- claimed_amount (float total bill amount, sum of all pages if the total isn't printed once)\n"
-            "- line_items (list of objects containing: description, claimed (float), approved (float, same "
-            "as claimed unless zero), deducted (float, usually 0.0), reason (empty string), "
-            "source_page (1-based index into the images provided, in the order given))\n\n"
-            "CRITICAL RULES FOR line_items:\n"
-            "- List EVERY individual billed item exactly as printed (each drug, disposable, consumable, "
-            "bed charge, consultation, and procedure on its own line), even if the same voucher or page "
-            "layout repeats across multiple images.\n"
-            "- Do NOT collapse or summarize multiple line items into a single 'Voucher No: ...' or "
-            "'Pharmacy Bill - Voucher ...' entry. A voucher/invoice number printed at the top of a page "
-            "is a grouping label, not a billable item — never use it as a line_items description by itself. "
-            "Read the actual item rows in the table beneath it.\n"
-            "- NEVER bundle different categories of charge into one description, even if they appear "
-            "on the same page or invoice, e.g. never write something like 'Hospitalization Charges "
-            "(including Bed Charge, Doctor Visit, Lab Bill, ...)'. A bed/room charge, a doctor's "
-            "consultation, a lab test, and a medicine are always separate line_items, each with its "
-            "own amount, even when they're printed on the same summary page.\n"
-            "- Preserve exact item names/brands as printed (e.g. 'SYRINGE 10CC (ROMSONS)') so they can be "
-            "matched against a drug-rate database — do not paraphrase or genericize names.\n"
-            "- If a table row's price is partly unclear, give your best reading rather than omitting the "
-            "row entirely — an approximate amount is more useful than a missing line item.\n"
-            "- IMPORTANT: Make sure to parse and extract broad summary items (like Room Rent, Doctor Consultations, Lab Charges, Surgery Fees) from the main summary/header page of the bill. These must be extracted as separate line items with their amounts. However, DO NOT extract 'Pharmacy Total' or 'Medicine Total' from the summary page as a single line item, because you are already extracting the individual medicines from the itemized pages.\n"
+        from local_extractor import extract_bill_data_local
+        result = extract_bill_data_local(
+            text="",
+            filename=filename,
+            page_images=page_images,
+            is_nabh=is_nabh,
         )
-        prompt = "Bill page images follow, in order. Extract every line item from every page."
-        res = call_gemini(prompt, system_instruction, images=images)
-        if res:
-            cleaned = res.strip().replace("```json", "").replace("```", "").strip()
-            return json.loads(cleaned)
+        if result and result.get("line_items"):
+            return result
     except Exception as e:
-        print(f"Gemini vision bill extraction failed for {filename}: {e}")
-        try:
-            from api_extras import _record_gemini_result
-            _record_gemini_result(False, f"Gemini vision response could not be parsed as JSON: {e}")
-        except Exception:
-            pass
+        print(f"Ollama vision extraction failed ({filename}): {e}")
     return None
 
-def extract_bill_data_with_gemini(text: str) -> dict | None:
+
+def extract_bill_data_with_gemini(text: str, is_nabh: bool | None = None,
+                                  page_images: list = None) -> dict | None:
+    """Local replacement: uses Python algorithm + optional Ollama instead of Gemini."""
     try:
-        from api_extras import call_gemini
-        system_instruction = (
-            "You are a strict medical bill parser. Extract totals and itemized charges from the provided bill text. "
-            "Return ONLY a JSON object. Do not include markdown code fences.\n"
-            "Required Fields:\n"
-            "- patient_name (clean name)\n"
-            "- hospital_name (hospital name)\n"
-            "- admission_date (format YYYY-MM-DD)\n"
-            "- discharge_date (format YYYY-MM-DD)\n"
-            "- claimed_amount (float total bill amount)\n"
-            "- line_items (list of objects containing: description, claimed (float), approved (float, same as claimed unless zero), deducted (float, usually 0.0), reason (empty string))\n\n"
-            "CRITICAL RULES FOR line_items:\n"
-            "- List EVERY individual billed item exactly as printed (each drug, disposable, consumable, "
-            "bed charge, consultation, and procedure on its own line), even if the same voucher or page "
-            "repeats across multiple pages of the bill.\n"
-            "- Do NOT collapse or summarize multiple line items into a single 'Voucher No: ...' or "
-            "'Pharmacy Bill - Voucher ...' entry. A voucher/invoice number is a grouping label, not a "
-            "billable item — never use it as a line_items description by itself.\n"
-            "- NEVER bundle different categories of charge into one description, e.g. never write "
-            "something like 'Hospitalization Charges (including Bed Charge, Doctor Visit, Lab Bill, ...)'. "
-            "A bed/room charge, a doctor's consultation, a lab test, and a medicine are always separate "
-            "line_items, each with its own amount, even when printed on the same summary page.\n"
-            "- If a voucher heading has sub-items listed beneath it, extract each sub-item individually; "
-            "only fall back to a single voucher-total line if the source text truly contains no itemized "
-            "breakdown for that voucher anywhere in the provided text.\n"
-            "- Preserve exact item names/brands as printed (e.g. 'SYRINGE 10CC (ROMSONS)') so they can be "
-            "matched against a drug-rate database — do not paraphrase or genericize names.\n"
-            "- The bill text may span many pages; scan the ENTIRE provided text for itemized sections "
-            "before deciding a bill is unitemized.\n"
-            "- IMPORTANT: Make sure to parse and extract broad summary items (like Room Rent, Doctor Consultations, Lab Charges, Surgery Fees) from the main summary/header page of the bill. These must be extracted as separate line items with their amounts. However, DO NOT extract 'Pharmacy Total' or 'Medicine Total' from the summary page as a single line item, because you are already extracting the individual medicines from the itemized pages.\n"
-        )
-        prompt = f"Bill text:\n{text}"
-        res = call_gemini(prompt, system_instruction)
-        if res:
-            cleaned = res.strip().replace("```json", "").replace("```", "").strip()
-            return json.loads(cleaned)
+        from local_extractor import extract_bill_data_local
+        result = extract_bill_data_local(text, page_images=page_images, is_nabh=is_nabh)
+        if result and result.get("line_items"):
+            return result
     except Exception as e:
-        print(f"Gemini bill extraction failed: {e}")
-        try:
-            from api_extras import _record_gemini_result
-            _record_gemini_result(False, f"Gemini response could not be parsed as JSON: {e}")
-        except Exception:
-            pass
+        print(f"Local bill extraction failed: {e}")
     return None
 
 def extract_discharge_data(text: str) -> dict:
@@ -420,47 +335,45 @@ def _line_items_are_voucher_collapsed(items: list) -> bool:
             return True
     return False
 
-def extract_bill_data(text: str, filename: str = "", page_images: list = None) -> dict:
+def extract_bill_data(text: str, filename: str = "", page_images: list = None,
+                     is_nabh: bool | None = None) -> dict:
     """
     Extract claimed_amount, patient_name, hospital_name, dates, and line items from a medical/pharmacy bill.
     Strategy, in priority order:
-    1. Gemini vision (if page_images provided) - reads the actual page images, avoiding the
-       information loss that happens once OCR has already mangled a dense table into text.
-    2. Gemini text - the OCR'd text, if vision wasn't available or was rejected.
-    3. Regex fallback - if both Gemini paths failed or returned unusable data.
-    A response that collapses items into voucher-level summaries (e.g. "Pharmacy Bill - Voucher
-    No: 2505IPDCR011437") is treated as a failure at every step and falls through to the next,
-    since a voucher heading isn't a real line item and every disposable/NPPA/blanket-deduction
-    rule would silently never fire against it.
+    1. Ollama vision (if page_images provided and Ollama enabled) - reads actual page images for
+       dense scanned bills where OCR loses column alignment.
+    2. Ollama/Local text - the OCR'd text processed by Ollama + Python algorithm.
+    3. Regex fallback - if both paths failed or returned unusable data.
+    is_nabh: passed to Ollama for context-aware extraction.
     """
     if page_images:
-        vision_data = extract_bill_data_with_gemini_vision(page_images, filename)
+        vision_data = extract_bill_data_with_gemini_vision(page_images, filename, is_nabh=is_nabh)
         if vision_data and "line_items" in vision_data:
             items = vision_data.get("line_items") or []
             if items and not _line_items_are_voucher_collapsed(items):
-                vision_data["extraction_method"] = "gemini_vision"
+                vision_data["extraction_method"] = "ollama_vision"
                 vision_data["extraction_error"] = None
                 return vision_data
             else:
-                print(f"Gemini vision returned voucher-collapsed or empty line_items for {filename}; trying text-based Gemini.")
+                print(f"Ollama vision returned voucher-collapsed or empty line_items for {filename}; trying text-based extraction.")
 
-    gemini_data = extract_bill_data_with_gemini(text)
+    gemini_data = extract_bill_data_with_gemini(text, is_nabh=is_nabh, page_images=page_images)
     if gemini_data and "line_items" in gemini_data:
         items = gemini_data.get("line_items") or []
         if items and not _line_items_are_voucher_collapsed(items):
-            gemini_data["extraction_method"] = "gemini"
+            gemini_data["extraction_method"] = gemini_data.get("extraction_method", "local_algo")
             gemini_data["extraction_error"] = None
             return gemini_data
         else:
-            print(f"Gemini returned voucher-collapsed or empty line_items for {filename}; falling back to regex.")
+            print(f"Local extractor returned voucher-collapsed or empty line_items for {filename}; falling back to regex.")
 
-    # Gemini failed, returned an unusable payload, or collapsed items into vouchers — fall back to
+    # Local extractor failed or returned unusable payload — fall back to
     # regex. Surface *why* so it's visible in the export instead of only in server logs.
     try:
-        from api_extras import LAST_GEMINI_STATUS
-        gemini_fail_reason = LAST_GEMINI_STATUS.get("error") or "Gemini call did not return usable itemized data."
+        from local_extractor import LAST_EXTRACTION_STATUS
+        local_fail_reason = LAST_EXTRACTION_STATUS.get("error") or "Local algorithm did not return usable itemized data."
     except Exception:
-        gemini_fail_reason = "Gemini call did not return usable itemized data."
+        local_fail_reason = "Local algorithm did not return usable itemized data."
 
     result = {
         "patient_name": "Unknown",
@@ -470,7 +383,7 @@ def extract_bill_data(text: str, filename: str = "", page_images: list = None) -
         "claimed_amount": 0.0,
         "line_items": [],
         "extraction_method": "regex_fallback",
-        "extraction_error": gemini_fail_reason
+        "extraction_error": local_fail_reason
     }
 
     # 1. Regex: extract patient name from bill header
@@ -810,9 +723,54 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
     
     is_cghs = True
     
+    # Load dynamic disposables, IV fluids, and antibiotics from configs
+    from rules_engine import load_cghs_rules, match_cghs_procedure, DISPOSABLE_PATTERNS, ANTIBIOTIC_PATTERNS, _find_config_file
+    from datetime import timedelta
+    
+    active_disposable_patterns = DISPOSABLE_PATTERNS
+    active_iv_fluids = [
+        "ns", "ringer", "ringers lactate", "ringer's lactate", "ringer lactate",
+        "lactated ringer", "ringer's solution", "hartmann",
+        "dns", "dextrose normal saline",
+        "normal saline", "ns 0.9",
+        "d5", "d10",
+        "dextrose",
+        "isolyte",
+        "haemaccel",
+        "gelofusine",
+        "manitol", "mannitol",
+        "iv fluid", "rl"
+    ]
+    active_antibiotic_patterns = ANTIBIOTIC_PATTERNS
+    
+    try:
+        dispos_path = _find_config_file("disposables.json")
+        if os.path.exists(dispos_path):
+            with open(dispos_path, "r", encoding="utf-8") as f:
+                dispos_cfg = json.load(f)
+            if "patterns" in dispos_cfg:
+                active_disposable_patterns = dispos_cfg["patterns"]
+            if "allowed_iv_fluids" in dispos_cfg:
+                active_iv_fluids = dispos_cfg["allowed_iv_fluids"]
+                # Ensure the critical short codes for regex word search are in there
+                for short_kw in ["ns", "rl", "d5", "d10"]:
+                    if short_kw not in active_iv_fluids:
+                        active_iv_fluids.append(short_kw)
+    except Exception as e:
+        print(f"Error loading dynamic disposables in batch_processor: {e}")
+        
+    try:
+        antibiotics_path = _find_config_file("antibiotics.json")
+        if os.path.exists(antibiotics_path):
+            with open(antibiotics_path, "r", encoding="utf-8") as f:
+                antibiotics_cfg = json.load(f)
+            if "patterns" in antibiotics_cfg:
+                pats = antibiotics_cfg["patterns"]
+                active_antibiotic_patterns = pats.get("from_nppa_list", []) + pats.get("common_brand_and_iv_antibiotics", [])
+    except Exception as e:
+        print(f"Error loading dynamic antibiotics: {e}")
+
     if is_cghs:
-        from rules_engine import load_cghs_rules, match_cghs_procedure, DISPOSABLE_PATTERNS, ANTIBIOTIC_PATTERNS
-        from datetime import timedelta
         rules = load_cghs_rules(rule_set)
         is_nabh = claim_data.get("is_nabh", False)
         
@@ -1366,7 +1324,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
 
             # C. Check Disposables
             is_disposable = False
-            for pat in DISPOSABLE_PATTERNS:
+            for pat in active_disposable_patterns:
                 if pat in desc_lower:
                     is_disposable = True
                     break
@@ -1381,20 +1339,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 
             if is_disposable:
                 # Check IV Fluids keep-list — full list from spec config.py
-                iv_keywords = [
-                    "ringer", "ringers lactate", "ringer's lactate", "ringer lactate",
-                    "lactated ringer", "ringer's solution", "hartmann",
-                    "dns", "dextrose normal saline",
-                    "normal saline", "ns 0.9",
-                    "d5", "d10",
-                    "dextrose",
-                    "isolyte",
-                    "haemaccel",
-                    "gelofusine",
-                    "manitol", "mannitol",
-                    "iv fluid", "rl"
-                ]
-                for kw in iv_keywords:
+                for kw in active_iv_fluids:
                     if kw in ["ns", "rl", "d5", "d10"]:
                         if re.search(r'\b' + re.escape(kw) + r'\b', desc_lower):
                             is_disposable = False
@@ -1406,10 +1351,10 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                             
             if is_disposable:
                 disposables_deducted += claimed_val
-                for kw in ['syringe', 'needle', 'cannula', 'iv set', 'mask', 'diaper', 'gloves', 'urine bag', 'catheter']:
+                for kw in ['syringe', 'needle', 'cannula', 'canula', 'iv set', 'mask', 'diaper', 'gloves', 'urine bag', 'catheter']:
                     if kw in desc_lower and kw not in deducted_disposable_names:
                         deducted_disposable_names.append(kw)
-                if not any(kw in desc_lower for kw in ['syringe', 'needle', 'cannula', 'iv set', 'mask', 'diaper', 'gloves', 'urine bag', 'catheter']):
+                if not any(kw in desc_lower for kw in ['syringe', 'needle', 'cannula', 'canula', 'iv set', 'mask', 'diaper', 'gloves', 'urine bag', 'catheter']):
                     deducted_disposable_names.append(desc.strip())
                     
                 audited_line_items.append({
@@ -1417,7 +1362,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                     "claimed": claimed_val,
                     "approved": 0.0,
                     "deducted": claimed_val,
-                    "reason": f"matched disposable: {desc_lower.strip()}" if any(kw in desc_lower for kw in ['syringe', 'needle', 'cannula', 'iv set', 'mask', 'diaper', 'gloves', 'urine bag', 'catheter']) else "matched disposable",
+                    "reason": f"matched disposable: {desc_lower.strip()}" if any(kw in desc_lower for kw in ['syringe', 'needle', 'cannula', 'canula', 'iv set', 'mask', 'diaper', 'gloves', 'urine bag', 'catheter']) else "matched disposable",
                     "rule": "R3.i",
                     "source_pdf": source_pdf,
                     "source_page": source_page
@@ -1428,11 +1373,17 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             is_med = False
             med_indicators = ['inj', 'tab', 'cap', 'syp', 'susp', 'cream', 'oint', 'gel', 'iv', 'vial', 
                               'amp', 'medicine', 'tablet', 'capsule', 'injection', 'syrup', 'drops']
-            if any(ind in desc_lower for ind in med_indicators) or any(pat in desc_lower for pat in ANTIBIOTIC_PATTERNS):
+            if any(ind in desc_lower for ind in med_indicators) or any(pat in desc_lower for pat in active_antibiotic_patterns):
                 is_med = True
 
+            # If it's a pharmacy item (marked with rule R3 or source_pdf containing pharmacy/medical), force is_med to True
+            if not is_med:
+                if (item.get("rule") == "R3" 
+                        or any(k in str(source_pdf).lower() for k in ["medical", "pharmacy", "medicine", "bill_pharmacy"])):
+                    is_med = True
+
             # Determine if this item is an antibiotic (for wrapper check)
-            is_antibiotic_item = any(pat in desc_lower for pat in ANTIBIOTIC_PATTERNS)
+            is_antibiotic_item = any(pat in desc_lower for pat in active_antibiotic_patterns)
 
             # Antibiotic admission date cutoff: only apply wrapper check if admitted >= 2022-01-01
             _wrapper_cutoff = "2022-01-01"
@@ -2080,9 +2031,9 @@ def build_verification_report_sheet(ws, result):
     c_id = result.get('claim_id', 'N/A')
     verdict = result.get('verdict', 'N/A')
     submitted_by = "admin"
-    submitted_at = result.get('analysis_date', datetime.now().strftime('%Y-%m-%d %H:%M:%S')) + " IST"
-    started_at = result.get('analysis_date', datetime.now().strftime('%Y-%m-%d %H:%M:%S')) + " IST"
-    finished_at = result.get('analysis_date', datetime.now().strftime('%Y-%m-%d %H:%M:%S')) + " IST"
+    submitted_at = result.get('analysis_date', datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')) + " IST"
+    started_at = result.get('analysis_date', datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')) + " IST"
+    finished_at = result.get('analysis_date', datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')) + " IST"
 
     # Compute actual processing time from elapsed seconds
     _elapsed = result.get('time_taken_s', 15)
@@ -2599,7 +2550,7 @@ def generate_excel_summary(all_results, file_path: Path):
                 'Missing Docs': len(r.get('missing_documents', [])),
                 'Critical Issues': len(r.get('critical_findings', [])),
                 'Extraction Method': r.get('extraction_method', 'N/A'),
-                'Analysis Date': r.get('analysis_date', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+                'Analysis Date': r.get('analysis_date', datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
             })
         
         df_summary = pd.DataFrame(summary_data)
@@ -3741,25 +3692,38 @@ async def process_claims_group(
                     
     claim_data["hospital_name"] = clean_hospital_name(claim_data["hospital_name"])
     
-    # Resolve hospital NABH status
+    # ── Resolve hospital NABH status (3-tier cascade) ───────────────────────────
+    # Tier 1: Exact match in hospitals DB (most reliable)
+    # Tier 2: Fuzzy match via normalized name + aliases in DB
+    # Tier 3: OCR text keyword scan on discharge card / annexure text (fallback)
+    # Default: Non-NABH (safer for ESIC — avoid over-approving)
     is_nabh = False
+    nabh_source = "default_non_nabh"
+
     if db:
         try:
             from sqlalchemy import select
             from models import Hospital
             h_name = claim_data["hospital_name"]
+            h_name_norm = re.sub(r'[^a-z0-9]', '', h_name.lower())
+
+            # Tier 1: exact primary name match
             h_res = await db.execute(select(Hospital).where(Hospital.primary_name == h_name))
             h_obj = h_res.scalar_one_or_none()
             if h_obj:
                 is_nabh = (h_obj.nabh == "Yes (NABH)")
+                nabh_source = "db_exact"
             else:
+                # Tier 2: fuzzy match over all hospitals + aliases
                 h_res2 = await db.execute(select(Hospital))
                 all_hosps = h_res2.scalars().all()
-                h_name_norm = re.sub(r'[^a-z0-9]', '', h_name.lower())
+                found_in_db = False
                 for h in all_hosps:
                     h_norm = re.sub(r'[^a-z0-9]', '', h.primary_name.lower())
                     if h_norm == h_name_norm or h_norm in h_name_norm or h_name_norm in h_norm:
                         is_nabh = (h.nabh == "Yes (NABH)")
+                        nabh_source = "db_fuzzy_name"
+                        found_in_db = True
                         break
                     if h.aliases:
                         aliases = [a.strip() for a in h.aliases.split('\n') if a.strip()]
@@ -3767,19 +3731,31 @@ async def process_claims_group(
                             alias_norm = re.sub(r'[^a-z0-9]', '', alias.lower())
                             if alias_norm == h_name_norm or alias_norm in h_name_norm or h_name_norm in alias_norm:
                                 is_nabh = (h.nabh == "Yes (NABH)")
+                                nabh_source = "db_alias"
+                                found_in_db = True
                                 break
-                        if is_nabh:
+                        if found_in_db:
                             break
         except Exception as e:
-            print(f"Error resolving hospital NABH status: {e}")
-            
-    if not is_nabh:
-        h_name_lower = claim_data["hospital_name"].lower()
-        nabh_keywords = ["patil", "dhawale", "fortis", "lifeline"]
-        if any(kw in h_name_lower for kw in nabh_keywords):
-            is_nabh = True
-            
+            print(f"Error resolving hospital NABH status from DB: {e}")
+
+    # Tier 3: OCR text keyword scan — if hospital not found in DB
+    if nabh_source == "default_non_nabh":
+        nabh_text_indicators = [
+            "nabh accredited", "nabh accreditation", "jci accredited", "jci accreditation",
+            "nabh certified", "accredited hospital", "quality accreditation",
+            "nabh approved",
+        ]
+        nabh_reject_indicators = ["non-nabh", "non nabh", "not nabh", "not accredited"]
+        scan_text = combined_text[:5000].lower()  # Only scan first 5000 chars (header area)
+        if any(ind in scan_text for ind in nabh_text_indicators):
+            if not any(rej in scan_text for rej in nabh_reject_indicators):
+                is_nabh = True
+                nabh_source = "ocr_text_keyword"
+
     claim_data["is_nabh"] = is_nabh
+    claim_data["nabh_source"] = nabh_source
+    print(f"[NABH] Hospital: '{claim_data['hospital_name']}' -> {'NABH' if is_nabh else 'Non-NABH'} (source: {nabh_source})")
         
     # Flexibly treat Pharmacy Bill as Final Bill (or vice-versa) if only one is present
     has_final = claim_data["documents"].get("Final Bill", False)
@@ -3910,7 +3886,7 @@ async def process_claims_group(
         'warnings': warnings,
         'action_items': action_items,
         'needs_info_messages': needs_info_messages,
-        'analysis_date': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'analysis_date': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
         'patient_name': claim_data['patient_name'],
         'age_sex': claim_data['age_sex'],
         'ipd_no': claim_data['ipd_no'],

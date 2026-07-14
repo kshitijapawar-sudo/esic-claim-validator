@@ -23,8 +23,22 @@ import zipfile as zflib
 from pathlib import Path
 from functools import wraps
 
+# ── Load .env early (before any os.environ reads) ───────────────────────────────
+_ENV_FILE = Path(__file__).parent / ".env"
+if _ENV_FILE.exists():
+    with open(_ENV_FILE, encoding="utf-8") as _ef:
+        for _line in _ef:
+            _line = _line.strip()
+            if _line and not _line.startswith("#") and "=" in _line:
+                _k, _, _v = _line.partition("=")
+                _k = _k.strip()
+                _v = _v.strip().strip('"').strip("'")
+                if _k and _k not in os.environ:
+                    os.environ[_k] = _v
+
 from flask import (Flask, render_template, request, redirect, url_for,
                    session, flash, g, jsonify, send_file, abort, Response)
+
 
 # ── Path setup ──────────────────────────────────────────────────────────────────
 BASE_DIR = Path(__file__).parent
@@ -257,7 +271,7 @@ def log_audit(username, action, target=None, result="success", details=None):
                     username, action, target, result,
                     request.remote_addr or "127.0.0.1",
                     json.dumps(details) if details else None,
-                    datetime.datetime.utcnow().isoformat(),
+                    datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 )
             )
     except Exception as e:
@@ -1555,7 +1569,7 @@ async def _async_run_batch(job_id: str, grouped: dict, username: str, batch_seq:
                     "INSERT INTO batches (batch_id, batch_seq, status, total_files, processed_claims, successful, failed, "
                     "total_approved_amount, total_deducted_amount, rule_set, priority, hospital_name, submitted_by, started_at, completed_at) "
                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (job_id, batch_seq, "completed", sum(len(v) for v in grouped.values()), len(results),
+                    (job_id, batch_seq, "completed", len(grouped), len(results),
                      success, len(results) - success, round(approved, 2), round(deducted, 2),
                      "ESIC Rules", "Normal", "Multiple Claims", username,
                      now_ist().isoformat(), now_ist().isoformat())

@@ -268,8 +268,8 @@ function UploadPage({ user, navigate, showFlash }) {
     setSubmitting(true);
     try {
       const fd = new FormData();
-      fd.append('zipfile', chosen);
-      const res = await fetch(`${API}/api/upload`, {
+      fd.append('file', chosen);
+      const res = await fetch(`${API}/api/upload-claim`, {
         method: 'POST',
         headers: { 'x-user': user.username },
         body: fd
@@ -298,8 +298,7 @@ function UploadPage({ user, navigate, showFlash }) {
     <>
       <div className="page-header">
         <h1>Upload Claim</h1>
-        <p className="muted">Upload a single claim zip file. The system will unzip, filter
-          personal documents, analyze the in-scope files, and produce a verdict.</p>
+        <p className="muted">Upload a claim zip file or an Excel/CSV spreadsheet containing patient data. The system will process the documents or validate the records row by row.</p>
       </div>
 
       <div className="card upload-card">
@@ -315,13 +314,12 @@ function UploadPage({ user, navigate, showFlash }) {
             }}
           >
             <span className="drop-icon">&#8682;</span>
-            <p><strong>Drop a .zip file here</strong> or click to choose</p>
-            <p className="muted small">Each zip should contain one claim's documents
-              (e.g. <code>460667_All_Documents.zip</code>).</p>
+            <p><strong>Drop a ZIP or Excel file here</strong> or click to choose</p>
+            <p className="muted small">Supports <code>.zip</code>, <code>.xlsx</code>, <code>.xls</code>, or <code>.csv</code> spreadsheet files containing patient data.</p>
             <input
               ref={inputRef}
               type="file"
-              accept=".zip"
+              accept=".zip,.xlsx,.xls,.csv"
               required
               onChange={e => setChosen(e.target.files[0] || null)}
             />
@@ -467,8 +465,8 @@ function BatchPage({ user, navigate, showFlash }) {
     setSubmitting(true);
     try {
       const fd = new FormData();
-      chosen.forEach(f => fd.append('zipfiles', f));
-      const res = await fetch(`${API}/api/batch`, {
+      chosen.forEach(f => fd.append('files', f));
+      const res = await fetch(`${API}/api/batch-validate`, {
         method: 'POST',
         headers: { 'x-user': user.username },
         body: fd
@@ -1350,7 +1348,7 @@ function RulesPage({ user, showFlash }) {
           ['cghs_old','CGHS Old'],
           ['cghs_new','CGHS New'],
           ['npa','NPA Rates'],
-          ...(isAdmin ? [['apikey','API Key']] : []),
+          ...(isAdmin ? [['ollama','Ollama Status']] : []),
           ['system','System']
         ].map(([k,l]) => (
           <button key={k} className={`tab${tab === k ? ' active' : ''}`} onClick={() => setTab(k)}>{l}</button>
@@ -1361,7 +1359,7 @@ function RulesPage({ user, showFlash }) {
       {tab === 'cghs_old'  && <TabCGHS     which="old" />}
       {tab === 'cghs_new'  && <TabCGHS     which="new" />}
       {tab === 'npa'       && <TabNPA      isAdmin={isAdmin} showFlash={showFlash} />}
-      {tab === 'apikey'    && <TabAPIKey   isAdmin={isAdmin} showFlash={showFlash} />}
+      {tab === 'ollama'    && <TabOllamaStatus isAdmin={isAdmin} showFlash={showFlash} />}
       {tab === 'system'    && <TabSystem   />}
     </>
   );
@@ -2061,195 +2059,115 @@ function AuditPage({ user }) {
 }
 
 
-// ── TabAPIKey Component ───────────────────────────────────────────────────────
+// ── TabOllamaStatus Component ─────────────────────────────────────────────────
 
-function TabAPIKey({ isAdmin, showFlash }) {
+function TabOllamaStatus({ isAdmin, showFlash }) {
   const [status, setStatus] = useState(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [pw, setPw] = useState('');
-  const [pwError, setPwError] = useState('');
-  const [editStage, setEditStage] = useState(false);
-  const [apiKey, setApiKey] = useState('');
-  const [saveError, setSaveError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [testing, setTesting] = useState(false);
 
   async function loadStatus() {
+    setLoading(true);
     try {
-      const res = await fetch(`${API}/api/admin/apikey/status`);
+      const res = await fetch(`${API}/api/system/ollama-status`);
       if (res.ok) {
         const d = await res.json();
         setStatus(d);
+      } else {
+        setStatus(null);
       }
-    } catch {}
+    } catch {
+      setStatus(null);
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => { loadStatus(); }, []);
 
-  async function handleVerify(e) {
-    e.preventDefault();
-    setPwError('');
-    try {
-      const res = await fetch(`${API}/api/admin/apikey/verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pw })
-      });
-      const d = await res.json();
-      if (d.ok) {
-        setEditStage(true);
-      } else {
-        setPwError(d.error || 'Verification failed');
-      }
-    } catch (err) {
-      setPwError('Network error: ' + err.message);
-    }
+  async function handleTestConnection() {
+    setTesting(true);
+    await loadStatus();
+    setTesting(false);
+    showFlash('Ollama connection status refreshed.', 'ok');
   }
 
-  async function handleSave(e) {
-    e.preventDefault();
-    setSaveError('');
-    if (!apiKey.trim()) {
-      setSaveError('API Key cannot be empty');
-      return;
-    }
-    try {
-      const res = await fetch(`${API}/api/admin/apikey/save`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pw, api_key: apiKey.trim() })
-      });
-      const d = await res.json();
-      if (d.ok) {
-        showFlash('Gemini API Key saved successfully.', 'ok');
-        setModalOpen(false);
-        setPw('');
-        setApiKey('');
-        setEditStage(false);
-        loadStatus();
-      } else {
-        setSaveError(d.error || 'Save failed');
-      }
-    } catch (err) {
-      setSaveError('Network error: ' + err.message);
-    }
-  }
+  if (loading) return <p className="muted">Checking Ollama connection status…</p>;
 
-  if (!status) return <p className="muted">Loading status…</p>;
+  if (!status) return (
+    <div className="card">
+      <h3>Ollama Local AI Status</h3>
+      <div className="flash flash-error" style={{ margin: '12px 0' }}>
+        Failed to fetch Ollama status from backend service. Ensure backend is running.
+      </div>
+      <button type="button" className="btn-primary" onClick={loadStatus}>Retry</button>
+    </div>
+  );
 
   return (
     <>
       <div className="card">
-        <h3>Validation Key</h3>
-        <table className="kv-table">
+        <h3>Ollama Local AI Engine</h3>
+        <p className="muted small">
+          The validation system runs 100% locally. Ollama serves as our local LLM engine to extract patient details
+          and pharmacy bill tables with high accuracy, completely offline with zero data leaks.
+        </p>
+        <table className="kv-table" style={{ marginTop: '14px' }}>
           <tbody>
             <tr>
               <th>Status</th>
               <td>
-                {status.present ? (
-                  <span className="verdict-pill verdict-ok">Configured</span>
+                {status.reachable ? (
+                  <span className="verdict-pill verdict-ok">Connected</span>
                 ) : (
-                  <span className="verdict-pill verdict-info">Not set</span>
+                  <span className="verdict-pill verdict-error">Disconnected</span>
                 )}
               </td>
             </tr>
             <tr>
-              <th>Key (masked)</th>
-              <td>
-                {status.present && status.last4 ? (
-                  <code>••••••••••••••••••••••••{status.last4}</code>
-                ) : (
-                  <span className="muted">—</span>
-                )}
-              </td>
+              <th>Ollama Endpoint</th>
+              <td><code>{status.url || 'http://localhost:11434'}</code></td>
             </tr>
             <tr>
-              <th>Last updated</th>
-              <td className="muted small">{status.updated_at || '—'}</td>
+              <th>Active Model (from .env)</th>
+              <td><code>{status.model || 'ornith:latest'}</code></td>
             </tr>
-            <tr>
-              <th>Last updated by</th>
-              <td className="muted small">{status.updated_by || '—'}</td>
-            </tr>
+            {status.models_available && status.models_available.length > 0 && (
+              <tr>
+                <th>Downloaded Models</th>
+                <td>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                    {status.models_available.map(m => (
+                      <span key={m} className={`badge ${m === status.model ? 'badge-admin' : 'badge-operator'}`}>
+                        {m}
+                      </span>
+                    ))}
+                  </div>
+                </td>
+              </tr>
+            )}
+            {status.error && (
+              <tr>
+                <th>Configuration Error</th>
+                <td style={{ color: '#b00020', fontWeight: 'bold' }}>{status.error}</td>
+              </tr>
+            )}
           </tbody>
         </table>
-        {isAdmin && (
+        
+        <div style={{ marginTop: '16px', display: 'flex', gap: '10px' }}>
           <button 
             type="button" 
             className="btn-primary" 
-            style={{ marginTop: '14px' }}
-            onClick={() => {
-              setPw('');
-              setPwError('');
-              setApiKey('');
-              setSaveError('');
-              setEditStage(false);
-              setModalOpen(true);
-            }}
+            disabled={testing}
+            onClick={handleTestConnection}
           >
-            {status.present ? 'Edit Key' : 'Set Key'}
+            {testing ? 'Testing...' : 'Test Connection'}
           </button>
-        )}
-      </div>
-
-      {modalOpen && (
-        <div className="modal" onClick={e => { if (e.target.classList.contains('modal-backdrop')) setModalOpen(false); }}>
-          <div className="modal-backdrop" />
-          <div className="modal-window">
-            <div className="modal-header">
-              <h3>{editStage ? 'Set Gemini API Key' : 'Authenticate'}</h3>
-              <button className="modal-close" onClick={() => setModalOpen(false)}>&times;</button>
-            </div>
-            <div className="modal-body">
-              {!editStage ? (
-                <div>
-                  <p className="muted small">Enter the admin password to view or change the API key.</p>
-                  <form onSubmit={handleVerify} autoComplete="off">
-                    <label className="muted small" style={{ display: 'block', marginBottom: '8px' }}>
-                      <span>Admin password</span>
-                      <input 
-                        type="password" 
-                        value={pw} 
-                        onChange={e => setPw(e.target.value)} 
-                        required 
-                        autoFocus
-                        style={{ width: '100%', padding: '8px', marginTop: '4px', boxSizing: 'border-box' }}
-                      />
-                    </label>
-                    {pwError && <div className="flash flash-error" style={{ margin: '8px 0' }}>{pwError}</div>}
-                    <div style={{ marginTop: '12px', display: 'flex', gap: '10px' }}>
-                      <button type="submit" className="btn-primary">Verify</button>
-                      <button type="button" className="btn-link-small" onClick={() => setModalOpen(false)}>Cancel</button>
-                    </div>
-                  </form>
-                </div>
-              ) : (
-                <div>
-                  <p className="muted small">Enter the new Gemini API key. Save replaces the existing key.</p>
-                  <form onSubmit={handleSave} autoComplete="off">
-                    <label className="muted small" style={{ display: 'block', marginBottom: '8px' }}>
-                      <span>Gemini API Key</span>
-                      <input 
-                        type="text" 
-                        value={apiKey} 
-                        onChange={e => setApiKey(e.target.value)} 
-                        required 
-                        autoFocus
-                        placeholder="AIzaSy..."
-                        style={{ width: '100%', padding: '8px', marginTop: '4px', fontFamily: 'monospace', boxSizing: 'border-box' }}
-                      />
-                    </label>
-                    {saveError && <div className="flash flash-error" style={{ margin: '8px 0' }}>{saveError}</div>}
-                    <div style={{ marginTop: '12px', display: 'flex', gap: '10px' }}>
-                      <button type="submit" className="btn-primary">Save</button>
-                      <button type="button" className="btn-link-small" onClick={() => setModalOpen(false)}>Cancel</button>
-                    </div>
-                  </form>
-                </div>
-              )}
-            </div>
-          </div>
         </div>
-      )}
+      </div>
     </>
   );
 }
+
 

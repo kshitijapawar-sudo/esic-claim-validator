@@ -8,7 +8,11 @@ echo.
 cd /d "%~dp0"
 
 echo 1. Launching FastAPI Backend on http://localhost:8000 in a new window...
-start "FastAPI Backend" cmd /c "cd backend && python main.py"
+if exist "backend\venv\Scripts\python.exe" (
+    start "FastAPI Backend" cmd /c "cd backend && venv\Scripts\python.exe main.py"
+) else (
+    start "FastAPI Backend" cmd /c "cd backend && python main.py"
+)
 
 echo 2. Launching Vite React Frontend on http://localhost:5173...
 echo.

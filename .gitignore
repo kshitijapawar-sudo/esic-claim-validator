@@ -34,8 +34,9 @@ venv/
 backend/venv/
 
 # Large files/exports/uploads
-backend/exports/BATCH_RUN_*.xlsx
-backend/exports/CLAIM_BATCH-*.xlsx
+backend/exports/*.xlsx
+exports/
+scratch/
 uploads/*.zip
 
 # Databases
