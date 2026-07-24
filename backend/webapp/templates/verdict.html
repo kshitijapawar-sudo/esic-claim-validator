@@ -27,7 +27,9 @@
 
 <div class="verdict-actions">
   <a href="{{ url_for('history') }}" class="btn-link">&larr; Back to history</a>
-  <a href="{{ url_for('verdict_csv', vid=ver.verification_id) }}" class="btn-link">Download CSV</a>
+  <div style="display:flex;gap:10px;">
+    <a href="{{ url_for('verdict_csv', vid=ver.verification_id) }}" class="btn-primary-small">&#8595; Download CSV</a>
+  </div>
 </div>
 
 {# ----- Status / Impacted Rule summary (shown at the top so the reviewer
@@ -265,12 +267,12 @@
       {% set deducted = (d.get('amount_claimed') or 0) - (d.get('amount_approved') or 0) %}
       <tr>
         <td><strong>{{ d.get('rule') }}</strong></td>
-        <td>{{ d.get('description') }}</td>
+        <td class="desc-cell">{{ d.get('description') }}</td>
         <td class="num">Rs {{ '{:,.2f}'.format(d.get('amount_claimed') or 0) }}</td>
         <td class="num">Rs {{ '{:,.2f}'.format(d.get('amount_approved') or 0) }}</td>
         <td class="num deducted-val">Rs {{ '{:,.2f}'.format(deducted) }}</td>
-        <td class="muted small">{{ d.get('reason') }}</td>
-        <td class="muted small">{{ d.get('source_pdf') }}{% if d.get('source_page') %} p.{{ d.source_page }}{% endif %}</td>
+        <td class="reason-cell">{{ d.get('reason') }}</td>
+        <td class="source-cell">{{ d.get('source_pdf') }}{% if d.get('source_page') %} p.{{ d.source_page }}{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -283,12 +285,14 @@
 {% if notes %}
 <div class="card">
   <h3>Extraction Notes</h3>
-  <p class="muted">{{ notes }}</p>
+  <div class="extraction-notes">{{ notes }}</div>
 </div>
 {% endif %}
 
 <div class="verdict-actions">
   <a href="{{ url_for('history') }}" class="btn-link">&larr; Back to history</a>
-  <a href="{{ url_for('verdict_csv', vid=ver.verification_id) }}" class="btn-link">Download CSV</a>
+  <div style="display:flex;gap:10px;">
+    <a href="{{ url_for('verdict_csv', vid=ver.verification_id) }}" class="btn-primary-small">&#8595; Download CSV</a>
+  </div>
 </div>
 {% endblock %}

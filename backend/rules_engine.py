@@ -104,6 +104,12 @@ DISPOSABLE_PATTERNS = [
     "colostomy bag",
     # Diaper / pad
     "diaper",
+    # Additional disposables
+    "3-way",
+    "tegaderm",
+    "spirometer",
+    "infusion pump cassette",
+    "veneport",
 ]
 
 # ── IV Fluids Keep-List (spec PART 1 Rule 3.i + config.py) ────────────────────
@@ -122,14 +128,30 @@ IV_FLUID_ALLOWLIST = [
     "dextrose normal saline",
     "normal saline",
     "ns 0.9",
+    "ns 100ml",
+    "ns 500ml",
+    "rl 500ml",
     "d5",
+    "d5w",
     "d10",
+    "d10w",
+    "d25",
+    "d25w",
     "dextrose",
     "isolyte",
+    "isolyte-p",
+    "isolyte-m",
+    "kabilyte",
+    "sterofundin",
+    "maintelyte",
     "haemaccel",
     "gelofusine",
     "manitol",
     "mannitol",
+    "voluven",
+    "albumin",
+    "human albumin",
+    "sterillium",
 ]
 
 # ── Antibiotic Patterns (spec PART 1 Rule 3.ii) ───────────────────────────────
@@ -356,7 +378,19 @@ ABBREVIATIONS = {
     "ct": "computed tomography",
     "ncct": "non-contrast computed tomography",
     "cect": "contrast enhanced computed tomography",
-    "hrct": "high resolution computed tomography"
+    "hrct": "high resolution computed tomography",
+    "lsc": "laparoscopic",
+    "pcnl": "percutaneous nephrolithotomy",
+    "turp": "transurethral resection of prostate",
+    "tkr": "total knee replacement",
+    "thr": "total hip replacement",
+    "cabg": "coronary artery bypass graft",
+    "ptca": "percutaneous transluminal coronary angioplasty",
+    "fnac": "fine needle aspiration cytology",
+    "eeg": "electroencephalogram",
+    "emg": "electromyography",
+    "ncv": "nerve conduction velocity",
+    "pft": "pulmonary function test"
 }
 
 NOISE_WORDS = ["test", "charges", "fee", "investigation", "routine", "examination", "exam", "rate", "charge", "procedures", "procedure"]
@@ -381,6 +415,9 @@ def get_word_overlap_ratio(sub_phrase: str, full_phrase: str) -> float:
             
     return matched / len(sub_words)
 
+import functools
+
+@functools.lru_cache(maxsize=16)
 def load_cghs_rules(rule_set: str) -> list:
     primary_db = CGHS_NEW_DB_PATH if "new" in rule_set.lower() else CGHS_OLD_DB_PATH
     secondary_db = CGHS_OLD_DB_PATH if "new" in rule_set.lower() else CGHS_NEW_DB_PATH
@@ -410,6 +447,7 @@ def load_cghs_rules(rule_set: str) -> list:
                         "code": code or "N/A",
                         "name": name_clean,
                         "name_lower": name_lower,
+                        "name_cleaned": clean_description(name_lower),
                         "non_nabh": rate_non,
                         "nabh": rate_nab
                     }
@@ -448,7 +486,7 @@ def match_cghs_procedure(bill_desc: str, rules: list, threshold: float = 0.8) ->
     best_ratio = 0.0
     
     for r in rules:
-        r_name_clean = clean_description(r["name_lower"])
+        r_name_clean = r.get("name_cleaned") or clean_description(r["name_lower"])
         
         # 1. Exact match (cleaned)
         if bill_clean == r_name_clean or bill_expanded == r_name_clean:
@@ -462,11 +500,22 @@ def match_cghs_procedure(bill_desc: str, rules: list, threshold: float = 0.8) ->
                 best_ratio = ratio
                 best_match = r
                 
-        # 3. Fuzzy matching using SequenceMatcher
-        ratio_fuzzy = difflib.SequenceMatcher(None, bill_expanded, r_name_clean).ratio()
+        # 3. Fast C++ Fuzzy matching using RapidFuzz (token sort & set ratio)
+        try:
+            from rapidfuzz import fuzz
+            ratio_fuzzy = max(
+                fuzz.ratio(bill_expanded, r_name_clean),
+                fuzz.token_sort_ratio(bill_expanded, r_name_clean),
+                fuzz.token_set_ratio(bill_expanded, r_name_clean)
+            ) / 100.0
+        except ImportError:
+            ratio_fuzzy = difflib.SequenceMatcher(None, bill_expanded, r_name_clean).ratio()
+
         if ratio_fuzzy > best_ratio:
             best_ratio = ratio_fuzzy
             best_match = r
+            if best_ratio >= 0.95:  # Early exit on near-exact match
+                break
             
     if best_ratio >= threshold:
         return best_match, best_ratio

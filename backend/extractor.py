@@ -25,6 +25,41 @@ if shutil.which("tesseract") is None:
 
 OCR_SEMAPHORE = threading.Semaphore(4)
 
+def extract_text_preserving_layout(page, tolerance: float = 5.0) -> str:
+    """
+    Extract text from a PyMuPDF page, grouping words vertically by their y-coordinates
+    to preserve multi-column tabular layouts on digital PDF sheets.
+    """
+    words = page.get_text("words")
+    if not words:
+        return ""
+    # Sort words by y0 first, then by x0
+    words.sort(key=lambda w: (w[1], w[0]))
+    
+    lines = []
+    current_line = []
+    current_y = None
+    
+    for w in words:
+        x0, y0, x1, y1, word = w[:5]
+        y_center = (y0 + y1) / 2
+        if current_y is None:
+            current_y = y_center
+            current_line.append((x0, word))
+        elif abs(y_center - current_y) <= tolerance:
+            current_line.append((x0, word))
+        else:
+            current_line.sort(key=lambda item: item[0])
+            lines.append(" ".join(item[1] for item in current_line))
+            current_line = [(x0, word)]
+            current_y = y_center
+            
+    if current_line:
+        current_line.sort(key=lambda item: item[0])
+        lines.append(" ".join(item[1] for item in current_line))
+        
+    return "\n".join(lines)
+
 def extract_text_from_pdf(file_bytes: bytes, filename: str = "") -> dict:
     """
     Page-by-Page Smart extractor:
@@ -44,7 +79,8 @@ def extract_text_from_pdf(file_bytes: bytes, filename: str = "") -> dict:
             
             # If the page has digital text, use it
             if len(page_text.strip()) > 50:
-                extracted_text += f"\n--- Page {page_num + 1} (Digital) ---\n{page_text}"
+                layout_text = extract_text_preserving_layout(page)
+                extracted_text += f"\n--- Page {page_num + 1} (Digital) ---\n{layout_text}"
             else:
                 try:
                     # Run Tesseract OCR

@@ -610,28 +610,81 @@ def verdict_csv(vid):
     ver = dict(row)
     output = io.StringIO()
     w = csv.writer(output)
+    
+    # 1. Verification Summary Section
+    w.writerow(["=== VERIFICATION SUMMARY ==="])
     w.writerow(["Field", "Value"])
-    w.writerow(["Verification ID", ver.get("verification_id")])
-    w.writerow(["Claim ID", ver.get("claim_number")])
-    w.writerow(["Hospital", ver.get("hospital_name")])
-    w.writerow(["Admission", ver.get("admission_date")])
-    w.writerow(["Discharge", ver.get("discharge_date")])
-    w.writerow(["Verdict", ver.get("verdict")])
-    w.writerow(["Claimed", ver.get("claimed_amount", 0)])
-    w.writerow(["Approved", ver.get("approved_amount", 0)])
-    w.writerow(["Deducted", ver.get("deducted_amount", 0)])
-    # Line items
+    w.writerow(["Verification ID", ver.get("verification_id", "N/A")])
+    w.writerow(["Claim ID", ver.get("claim_number", "N/A")])
+    w.writerow(["Patient Name", ver.get("patient_name", "Unknown")])
+    w.writerow(["Hospital Name", ver.get("hospital_name", "Unknown")])
+    w.writerow(["Admission Date", ver.get("admission_date", "Unknown")])
+    w.writerow(["Discharge Date", ver.get("discharge_date", "Unknown")])
+    w.writerow(["Ward", ver.get("ward", "General")])
+    w.writerow(["Primary Diagnosis", ver.get("primary_diagnosis", "Unknown")])
+    w.writerow(["Verdict", ver.get("verdict", "N/A")])
+    w.writerow(["Claimed Amount (Rs)", ver.get("claimed_amount", 0.0)])
+    w.writerow(["Approved Amount (Rs)", ver.get("approved_amount", 0.0)])
+    w.writerow(["Deducted Amount (Rs)", ver.get("deducted_amount", 0.0)])
+    w.writerow(["Extraction Method", ver.get("extraction_method", "N/A")])
+    
+    # 2. Action Items & Needs Info Reasons Section
+    recs = ver.get("recommendations") or []
+    if isinstance(recs, str):
+        try: recs = json.loads(recs)
+        except Exception: recs = [recs]
+    flags = ver.get("flags") or []
+    if isinstance(flags, str):
+        try: flags = json.loads(flags)
+        except Exception: flags = [flags]
+    
+    all_reasons = (recs if isinstance(recs, list) else []) + (flags if isinstance(flags, list) else [])
+    if all_reasons:
+        w.writerow([])
+        w.writerow(["=== ACTION REQUIRED / REASONS ==="])
+        w.writerow(["No.", "Reason / Required Action"])
+        for idx, r_msg in enumerate(all_reasons, 1):
+            w.writerow([idx, r_msg])
+
+    # 3. Rule Analysis Results Section
     try:
-        items = json.loads(ver.get("line_items") or "[]") if isinstance(ver.get("line_items"), str) else (ver.get("line_items") or [])
-        if items:
+        rule_analysis = json.loads(ver.get("rule_analysis") or "{}") if isinstance(ver.get("rule_analysis"), str) else (ver.get("rule_analysis") or {})
+        if rule_analysis and isinstance(rule_analysis, dict):
             w.writerow([])
-            w.writerow(["Description", "Claimed", "Approved", "Deducted", "Reason"])
-            for li in items:
-                if isinstance(li, dict):
-                    d = float(li.get("claimed", 0)) - float(li.get("approved", 0))
-                    w.writerow([li.get("description", ""), li.get("claimed", 0), li.get("approved", 0), d, li.get("reason", "")])
+            w.writerow(["=== RULE EVALUATION MATRIX ==="])
+            w.writerow(["Rule Code", "Status", "Message / Details", "Deduction (Rs)"])
+            for r_code, r_data in rule_analysis.items():
+                if isinstance(r_data, dict):
+                    st = r_data.get("status", "N/A")
+                    msg = r_data.get("message") or r_data.get("details") or ""
+                    ded = r_data.get("deduction", 0.0)
+                    w.writerow([r_code, st, msg, ded])
     except Exception:
         pass
+
+    # 4. Itemized Line Items & Deductions Section
+    try:
+        items = json.loads(ver.get("line_items") or "[]") if isinstance(ver.get("line_items"), str) else (ver.get("line_items") or [])
+        if items and isinstance(items, list):
+            w.writerow([])
+            w.writerow(["=== ITEMIZED LINE AUDIT ==="])
+            w.writerow(["Line Description", "Claimed (Rs)", "Approved (Rs)", "Deducted (Rs)", "Rule Code", "Deduction Reason / Audit Note"])
+            for li in items:
+                if isinstance(li, dict):
+                    c_val = float(li.get("claimed", 0.0) or 0.0)
+                    a_val = float(li.get("approved", 0.0) or 0.0)
+                    d_val = float(li.get("deducted", c_val - a_val) or 0.0)
+                    w.writerow([
+                        li.get("description", ""),
+                        c_val,
+                        a_val,
+                        d_val,
+                        li.get("rule", "N/A"),
+                        li.get("reason", "")
+                    ])
+    except Exception:
+        pass
+
     csv_bytes = output.getvalue().encode("utf-8-sig")
     log_audit(g.user["username"], "download_csv", target=ver.get("claim_number"))
     return Response(
@@ -1007,7 +1060,20 @@ def api_batch_claims(seq):
 @app.route("/api/batches/<int:seq>/xlsx")
 @login_required
 def batch_xlsx(seq):
-    # Find matching xlsx
+    # Try finding the exact batch_id filename from the database first
+    try:
+        with db_conn() as conn:
+            row = conn.execute("SELECT batch_id FROM batches WHERE batch_seq=?", (seq,)).fetchone()
+        if row:
+            batch_id = row["batch_id"]
+            exact_file = EXPORTS_DIR / f"{batch_id}.xlsx"
+            if exact_file.exists():
+                log_audit(g.user["username"], "download_batch_xlsx", target=f"Batch #{seq}")
+                return send_file(str(exact_file), as_attachment=True, download_name=f"ESIC_Batch_{seq}.xlsx")
+    except Exception as e:
+        print(f"Error resolving batch_id in batch_xlsx: {e}")
+
+    # Fallback to matching sequential glob pattern
     for f in EXPORTS_DIR.glob(f"BATCH_{seq:04d}_*.xlsx"):
         log_audit(g.user["username"], "download_batch_xlsx", target=f"Batch #{seq}")
         return send_file(str(f), as_attachment=True, download_name=f"ESIC_Batch_{seq}.xlsx")
@@ -1073,7 +1139,7 @@ def _load_completed_batches():
     try:
         with db_conn() as conn:
             rows = conn.execute(
-                "SELECT * FROM batches WHERE status='completed' ORDER BY started_at DESC LIMIT 100"
+                "SELECT * FROM batches WHERE status='completed' AND batch_seq IS NOT NULL ORDER BY started_at DESC LIMIT 100"
             ).fetchall()
         result = []
         for r in rows:
@@ -1251,8 +1317,15 @@ def _build_verdict_dict(ver, verdict_data):
             })
 
     # Pharmacy summary
+    pharmacy_bill_items = [
+        li for li in line_items
+        if isinstance(li, dict) and li.get("description")
+        and not str(li.get("description")).startswith("Blanket 10%")
+        and not str(li.get("description")).startswith("Unexplained")
+        and li.get("rule") != "R3.iv"
+    ]
     pharmacy = {
-        "lines_parsed": len(line_items),
+        "lines_parsed": len(pharmacy_bill_items),
         "subtotal_claimed": claimed,
         "deductions_disposable": sum(
             float(li.get("claimed", 0)) - float(li.get("approved", 0))
@@ -1269,7 +1342,11 @@ def _build_verdict_dict(ver, verdict_data):
             for li in line_items
             if isinstance(li, dict) and li.get("rule") in ("R3.iii", "nppa", "NPPA")
         ),
-        "blanket_10pct_deduction": 0,
+        "blanket_10pct_deduction": sum(
+            float(li.get("deducted", 0) or (float(li.get("claimed", 0)) - float(li.get("approved", 0))))
+            for li in line_items
+            if isinstance(li, dict) and li.get("rule") in ("R3.iv", "blanket", "BLANKET")
+        ),
         "subtotal_approved": approved,
         "nppa_meta": {},
     }
@@ -1317,20 +1394,74 @@ def _build_verdict_dict(ver, verdict_data):
         "wrappers": docs_raw.get("Wrappers", []),
     }
 
-    # Needs info reasons
+    # Needs info reasons — pull from recommendations (action_items) and flags
     needs_info = []
-    if ver.get("verdict") in ("NEEDS_INFO_FROM_HOSPITAL", "NEEDS_INFO"):
-        for flag in (ver.get("flags") or []):
-            if isinstance(flag, str):
-                needs_info.append({"rule": "Missing", "reason": flag})
+    if ver.get("verdict") in ("NEEDS_INFO_FROM_HOSPITAL", "NEEDS_INFO", "DOCTORS_REVIEW"):
+        # Try recommendations first (holds action_items from batch_processor)
+        recommendations = []
+        try:
+            raw_recs = ver.get("recommendations") or []
+            if isinstance(raw_recs, str):
+                raw_recs = json.loads(raw_recs)
+            recommendations = raw_recs if isinstance(raw_recs, list) else []
+        except Exception:
+            pass
+        for rec in recommendations:
+            if isinstance(rec, str):
+                needs_info.append({"rule": "Action Required", "reason": rec})
+        # Also check flags
+        if not needs_info:
+            for flag in (ver.get("flags") or []):
+                if isinstance(flag, str):
+                    needs_info.append({"rule": "Missing", "reason": flag})
+        # If still empty, add a generic reason from rule_analysis
+        if not needs_info:
+            for key, rd in rule_analysis.items():
+                if isinstance(rd, dict) and rd.get("status") in ("FAIL", "PENDING", "REVIEW"):
+                    detail = rd.get("details") or rd.get("message") or ""
+                    if detail:
+                        needs_info.append({"rule": key.replace("_", " "), "reason": detail})
 
     notes = ver.get("summary", "") or ""
     ext_method = ver.get("extraction_method", "")
     ext_errors = ver.get("extraction_errors", "")
     if ext_errors:
-        notes += f" Gemini fallback: {ext_errors}."
+        notes += f" Extraction issue: {ext_errors}."
     elif ext_method and ('fallback' in ext_method.lower() or 'regex' in ext_method.lower()):
-        notes += " Gemini fallback occurred."
+        notes += " Regex fallback extraction used."
+
+    return {
+        "verdict": ver.get("verdict", ""),
+        "dates": {
+            "admission_iso": adm or None,
+            "discharge_iso": dis or None,
+            "stay_days_extension_rule": stay_days,
+            "billed_calendar_days": billed_days,
+            "icu_days": None,
+            "general_ward_days": None,
+        },
+        "hospital": {
+            "name": ver.get("hospital_name"),
+            "source_pdf": None,
+            "nabh_classification": nabh_classif,
+        },
+    # Build CGHS cap meta from rule_analysis for the verdict display
+    cghs_meta = {}
+    r4d_items = [li for li in line_items if isinstance(li, dict) and li.get("rule") == "R4.d"]
+    if r4d_items:
+        matched = sum(1 for li in r4d_items if li.get("deducted", 0) > 0 or "CGHS rate" in li.get("reason", ""))
+        cghs_cut = sum(float(li.get("deducted", 0) or 0) for li in r4d_items)
+        # Try to figure out which CGHS sheet was used from the rule_analysis
+        cghs_sheet = "CGHS"
+        r7 = rule_analysis.get("R7_ICU_Charges_Cap", {})
+        cghs_meta = {
+            "sheet_used": cghs_sheet,
+            "route_reason": "based on admission date",
+            "column_used": "nabh" if ver.get("is_nabh") else "non_nabh",
+            "items_checked": len(r4d_items),
+            "items_matched": matched,
+            "total_deduction_inr": round(cghs_cut, 2),
+        }
 
     return {
         "verdict": ver.get("verdict", ""),
@@ -1348,7 +1479,7 @@ def _build_verdict_dict(ver, verdict_data):
             "nabh_classification": nabh_classif,
         },
         "pharmacy": pharmacy,
-        "final_bill": {"cghs_meta": {}},
+        "final_bill": {"cghs_meta": cghs_meta},
         "totals": {"claimed": claimed, "approved": approved, "deducted": deducted},
         "documents_present": docs_present,
         "deductions": deductions,
@@ -1472,8 +1603,11 @@ async def _async_run_single(job_id: str, claim_id: str, files_list: list, userna
     from batch_processor import process_claims_group, generate_excel_summary
     from database import AsyncSessionLocal
     try:
-        ACTIVE_JOBS[job_id]["stage_label"] = "Extracting text"
+        n_files = len(files_list)
+        ACTIVE_JOBS[job_id]["stage_label"] = f"Step 1/4: OCR & text extraction ({n_files} file{'s' if n_files > 1 else ''})"
         async with AsyncSessionLocal() as db:
+            # Update stage before AI analysis starts
+            ACTIVE_JOBS[job_id]["stage_label"] = "Step 2/4: AI analysis via Ollama (please wait ~1-5 min)"
             result = await process_claims_group(
                 claim_id=claim_id,
                 files_list=files_list,
@@ -1483,6 +1617,7 @@ async def _async_run_single(job_id: str, claim_id: str, files_list: list, userna
                 db=db,
                 batch_id=None,
             )
+            ACTIVE_JOBS[job_id]["stage_label"] = "Step 3/4: Saving result to database"
             # Set submitted_by
             try:
                 from sqlalchemy import text as sqla_text
@@ -1492,15 +1627,15 @@ async def _async_run_single(job_id: str, claim_id: str, files_list: list, userna
                 pass
             await db.commit()
         # Generate xlsx
+        ACTIVE_JOBS[job_id]["stage_label"] = "Step 4/4: Generating Excel report"
         xlsx_path = EXPORTS_DIR / f"CLAIM_{result.get('verification_id', claim_id)}.xlsx"
         generate_excel_summary([result], xlsx_path)
         ACTIVE_JOBS[job_id]["status"] = "completed"
-        ACTIVE_JOBS[job_id]["stage_label"] = "Done"
+        ACTIVE_JOBS[job_id]["stage_label"] = f"Done — Verdict: {result.get('verdict', 'See result')}"
         ACTIVE_JOBS[job_id]["verification_id"] = result.get("verification_id")
     except Exception as e:
         ACTIVE_JOBS[job_id]["status"] = "failed"
         ACTIVE_JOBS[job_id]["stage_label"] = f"Error: {e}"
-        raise
 
 def _run_batch_in_thread(job_id: str, grouped: dict, username: str, batch_seq: int):
     """Run batch processing in a background thread."""
@@ -1593,3 +1728,4 @@ if __name__ == "__main__":
     print("=" * 60)
     _migrate_db()
     app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
+-

@@ -1,62 +1,64 @@
 <!doctype html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}ESIC Claim Validator{% endblock %}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}ESIC Claim Validator{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
+
 <body>
-{% if current_user %}
-<header class="nav">
-  <div class="nav-brand">
-    <span class="nav-shield">&#9876;</span>
-    <span class="nav-title">ESIC Claim Validator</span>
-  </div>
-  <nav class="nav-links">
-    <a href="{{ url_for('upload_single') }}"
-       class="{% if request.endpoint == 'upload_single' %}active{% endif %}">Upload Claim</a>
-    <a href="{{ url_for('batch') }}"
-       class="{% if request.endpoint == 'batch' %}active{% endif %}">Batch Process</a>
-    <a href="{{ url_for('running') }}"
-       class="{% if request.endpoint == 'running' %}active{% endif %}">Running</a>
-    <a href="{{ url_for('history') }}"
-       class="{% if request.endpoint == 'history' %}active{% endif %}">History</a>
-    <a href="{{ url_for('rules') }}"
-       class="{% if request.endpoint == 'rules' %}active{% endif %}">Rules &amp; Rates</a>
-    {% if current_user.role == 'admin' %}
-    <a href="{{ url_for('admin_users') }}"
-       class="admin {% if request.endpoint == 'admin_users' %}active{% endif %}">Users</a>
-    <a href="{{ url_for('admin_audit') }}"
-       class="admin {% if request.endpoint == 'admin_audit' %}active{% endif %}">Audit</a>
-    {% endif %}
-  </nav>
-  <div class="nav-user">
-    <span class="nav-username">{{ current_user.username }}</span>
-    <span class="nav-role role-{{ current_user.role }}">{{ current_user.role }}</span>
-    <a href="{{ url_for('logout') }}" class="nav-logout">Logout</a>
-  </div>
-</header>
-{% endif %}
+  {% if current_user %}
+  <header class="nav">
+    <div class="nav-brand">
+      <span class="nav-shield">&#9876;</span>
+      <span class="nav-title">ESIC Claim Validator</span>
+    </div>
+    <nav class="nav-links">
+      <a href="{{ url_for('upload_single') }}"
+        class="{% if request.endpoint == 'upload_single' %}active{% endif %}">Upload Claim</a>
+      <a href="{{ url_for('batch') }}" class="{% if request.endpoint == 'batch' %}active{% endif %}">Batch Process</a>
+      <a href="{{ url_for('running') }}" class="{% if request.endpoint == 'running' %}active{% endif %}">Running</a>
+      <a href="{{ url_for('history') }}" class="{% if request.endpoint == 'history' %}active{% endif %}">History</a>
+      <a href="{{ url_for('rules') }}" class="{% if request.endpoint == 'rules' %}active{% endif %}">Rules &amp;
+        Rates</a>
+      {% if current_user.role == 'admin' %}
+      <a href="{{ url_for('admin_users') }}"
+        class="admin {% if request.endpoint == 'admin_users' %}active{% endif %}">Users</a>
+      <a href="{{ url_for('admin_audit') }}"
+        class="admin {% if request.endpoint == 'admin_audit' %}active{% endif %}">Audit</a>
+      {% endif %}
+    </nav>
+    <div class="nav-user">
+      <span class="nav-username">{{ current_user.username }}</span>
+      <span class="nav-role role-{{ current_user.role }}">{{ current_user.role }}</span>
+      <a href="{{ url_for('logout') }}" class="nav-logout">Logout</a>
+    </div>
+  </header>
+  {% endif %}
 
-<main class="content">
-  {% with messages = get_flashed_messages(with_categories=true) %}
+  <main class="content">
+    {% with messages = get_flashed_messages(with_categories=true) %}
     {% for cat, msg in messages %}
-      {# msg may be a markupsafe.Markup carrying intended HTML (e.g. links to
-         existing verdicts when a duplicate is rejected). Markup objects are
-         already escape-safe; plain strings get autoescaped. #}
-      <div class="flash flash-{{ cat }}">{{ msg }}</div>
+    {# msg may be a markupsafe.Markup carrying intended HTML (e.g. links to
+    existing verdicts when a duplicate is rejected). Markup objects are
+    already escape-safe; plain strings get autoescaped. #}
+    <div class="flash flash-{{ cat }}">{{ msg }}</div>
     {% endfor %}
-  {% endwith %}
+    {% endwith %}
 
-  {% block content %}{% endblock %}
-</main>
+    {% block content %}{% endblock %}
+  </main>
 
-<footer class="footer">
-  ESIC Claim Validation System &middot;
-  <strong>Rule-Based, Zero Hallucination</strong> &middot;
-  All decisions strictly follow ESIC / CGHS / NPPA guidelines &middot;
-  &copy; {{ current_year }}
-</footer>
+  <footer class="footer">
+    ESIC Claim Validation System &middot;
+    <strong>Rule-Based, Zero Hallucination</strong> &middot;
+    All decisions strictly follow ESIC / CGHS / NPPA guidelines &middot;
+    &copy; {{ current_year }}
+  </footer>
 </body>
+
 </html>

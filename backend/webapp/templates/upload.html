@@ -74,7 +74,7 @@
       <label>
         <span class="muted small">Per page:</span>
         <select name="per_page" onchange="this.form.submit()">
-          {% for opt in page_options %}
+          {% for opt in per_page_opts %}
             <option value="{{ opt }}" {% if per_page == opt %}selected{% endif %}>{{ opt }}</option>
           {% endfor %}
         </select>
@@ -112,17 +112,17 @@
             {{ r.verification_id }}
           </a>
         </td>
-        <td><strong>{{ r.claim_id }}</strong></td>
+        <td><strong>{{ r.claim_number or r.claim_id or '—' }}</strong></td>
         <td>{{ r.hospital_name or '—' }}</td>
         <td>
-          <span class="verdict-pill {{ r.verdict | verdict_class(r.total_claimed, r.total_deducted) }}">
-            {{ r.verdict | verdict_label(r.total_claimed, r.total_deducted) }}
+          <span class="verdict-pill {{ r.verdict | verdict_class(r.claimed_amount, r.deducted_amount) }}">
+            {{ r.verdict | verdict_label(r.claimed_amount, r.deducted_amount) }}
           </span>
         </td>
-        <td class="num">Rs {{ '{:,.0f}'.format(r.total_claimed or 0) }}</td>
-        <td class="num">Rs {{ '{:,.0f}'.format(r.total_approved or 0) }}</td>
-        <td class="num deducted-val">Rs {{ '{:,.0f}'.format(r.total_deducted or 0) }}</td>
-        <td class="muted small">{{ r.duration_seconds | duration }}</td>
+        <td class="num">Rs {{ '{:,.0f}'.format(r.claimed_amount or 0) }}</td>
+        <td class="num">Rs {{ '{:,.0f}'.format(r.approved_amount or 0) }}</td>
+        <td class="num deducted-val">Rs {{ '{:,.0f}'.format(r.deducted_amount or 0) }}</td>
+        <td class="muted small">{{ r.time_taken_s | duration }}</td>
         <td class="muted small">{{ r.submitted_by }}</td>
       </tr>
       {% endfor %}

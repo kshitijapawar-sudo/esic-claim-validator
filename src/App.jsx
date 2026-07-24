@@ -298,7 +298,7 @@ function UploadPage({ user, navigate, showFlash }) {
     <>
       <div className="page-header">
         <h1>Upload Claim</h1>
-        <p className="muted">Upload a claim zip file or an Excel/CSV spreadsheet containing patient data. The system will process the documents or validate the records row by row.</p>
+        <p className="muted">Upload a claim zip file, a single PDF/image, or an Excel/CSV spreadsheet containing patient data. The system will process the documents or validate the records row by row.</p>
       </div>
 
       <div className="card upload-card">
@@ -314,12 +314,12 @@ function UploadPage({ user, navigate, showFlash }) {
             }}
           >
             <span className="drop-icon">&#8682;</span>
-            <p><strong>Drop a ZIP or Excel file here</strong> or click to choose</p>
-            <p className="muted small">Supports <code>.zip</code>, <code>.xlsx</code>, <code>.xls</code>, or <code>.csv</code> spreadsheet files containing patient data.</p>
+            <p><strong>Drop a ZIP, PDF, Image, or Excel file here</strong> or click to choose</p>
+            <p className="muted small">Supports <code>.zip</code>, <code>.pdf</code>, <code>.jpg</code>, <code>.png</code>, <code>.xlsx</code>, <code>.xls</code>, or <code>.csv</code> files.</p>
             <input
               ref={inputRef}
               type="file"
-              accept=".zip,.xlsx,.xls,.csv"
+              accept=".zip,.xlsx,.xls,.csv,.pdf,.jpg,.jpeg,.png"
               required
               onChange={e => setChosen(e.target.files[0] || null)}
             />
@@ -579,42 +579,60 @@ function BatchPage({ user, navigate, showFlash }) {
                   <th>Started (IST)</th>
                   <th>Finished (IST)</th>
                   <th>Time taken</th>
+                  <th>Status</th>
                   <th>Claims</th>
                   <th>Executed by</th>
                   <th>Download</th>
                 </tr>
               </thead>
               <tbody>
-                {batches.map((b, i) => (
-                  <tr key={b.batch_id}>
-                    <td>
-                      <a style={{ cursor: 'pointer' }} onClick={() => openModal(b.batch_id, i + 1)}>
-                        <strong>Batch #{i + 1}</strong>
-                      </a>
-                    </td>
-                    <td className="muted small">{fmtIST(b.started_at)}</td>
-                    <td className="muted small">{b.completed_at ? fmtIST(b.completed_at) : '—'}</td>
-                    <td className="muted small">
-                      {b.completed_at && b.started_at
-                        ? fmtDuration((new Date(b.completed_at) - new Date(b.started_at)) / 1000)
-                        : '—'}
-                    </td>
-                    <td>{b.processed_claims} / {b.total_files || '?'}</td>
-                    <td className="muted small">{b.submitted_by || '—'}</td>
-                    <td>
-                      {b.excel_download_url ? (
-                        <a
-                          href={`${API}/api/batches/${b.batch_id}/xlsx`}
-                          className="btn-primary-small"
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          Download .xlsx
+                {batches.map((b, i) => {
+                  const isDone = b.status === 'completed' || b.excel_download_url || (b.processed_claims > 0 && b.processed_claims === b.total_files);
+                  const isProcessing = b.status === 'processing' || b.status === 'running';
+                  return (
+                    <tr key={b.batch_id}>
+                      <td>
+                        <a style={{ cursor: 'pointer' }} onClick={() => openModal(b.batch_id, i + 1)}>
+                          <strong>Batch #{i + 1}</strong>
                         </a>
-                      ) : '—'}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="muted small">{fmtIST(b.started_at)}</td>
+                      <td className="muted small">{b.completed_at ? fmtIST(b.completed_at) : '—'}</td>
+                      <td className="muted small">
+                        {b.completed_at && b.started_at
+                          ? fmtDuration((new Date(b.completed_at) - new Date(b.started_at)) / 1000)
+                          : '—'}
+                      </td>
+                      <td>
+                        {isDone ? (
+                          <span className="job-status badge-ok">Completed</span>
+                        ) : isProcessing ? (
+                          <span className="job-status badge-running">Processing…</span>
+                        ) : (
+                          <span className="job-status badge-fail">{b.status || 'Failed'}</span>
+                        )}
+                      </td>
+                      <td>{b.processed_claims || 0} / {b.total_files || '?'}</td>
+                      <td className="muted small">{b.submitted_by || '—'}</td>
+                      <td>
+                        {isDone || (b.processed_claims && b.processed_claims > 0) ? (
+                          <a
+                            href={`${API}/api/batch-download/${b.batch_id}`}
+                            className="btn-primary-small"
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Download .xlsx
+                          </a>
+                        ) : isProcessing ? (
+                          <span className="muted small">Processing…</span>
+                        ) : (
+                          <span className="muted small">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             <p className="muted small" style={{ marginTop: 10 }}>

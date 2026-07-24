@@ -7,6 +7,11 @@
   <p class="muted">Live status of in-progress and queued jobs. Updates every 2 seconds.
     <span id="serverTime" class="muted small"></span>
   </p>
+  <p class="muted small" style="background:#fff8e1;border-left:4px solid #f59e0b;padding:8px 12px;margin-top:8px;border-radius:4px;">
+    ⏳ <strong>AI processing takes 1–5 minutes per claim</strong> — this is normal.
+    If the stage shows "Step 2/4: AI analysis via Ollama", the system is working.
+    <strong>Do not refresh or close this page.</strong>
+  </p>
 </div>
 
 <div class="card">
@@ -113,7 +118,9 @@
         html += '<button class="btn-danger-small disabled" disabled>Cancelling...</button>';
       } else if (j.status === 'queued' || j.status === 'running') {
         html += '<button class="btn-danger-small" type="button" '
-              + 'onclick="return _cancelJob(' + j.id + ', this);">Cancel</button>';
+              + 'onclick="return _cancelJob(\'' + escapeHtml(j.id) + '\', this);">Cancel</button>';
+      } else if (j.status === 'completed' && j.verification_id) {
+        html += '<a href="/verdicts/' + escapeHtml(j.verification_id) + '" class="btn-ok-small" style="padding:4px 8px;background:#10b981;color:#fff;border-radius:4px;text-decoration:none;font-weight:600;font-size:12px;">View Verdict →</a>';
       }
       html += '</td></tr>';
     }

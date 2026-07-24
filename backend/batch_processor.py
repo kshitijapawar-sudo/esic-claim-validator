@@ -9,7 +9,31 @@ OCR_SEMAPHORE = threading.Semaphore(4)
 from datetime import datetime, date, timezone
 import fitz
 import pytesseract
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageOps
+
+def preprocess_image_for_ocr(img: Image.Image, max_dim: int = 1800) -> Image.Image:
+    """Downscale large images (>1800px) and enhance contrast/sharpness for 3-5x faster OCR."""
+    try:
+        w, h = img.size
+        if max(w, h) > max_dim:
+            ratio = max_dim / float(max(w, h))
+            new_size = (int(w * ratio), int(h * ratio))
+            img = img.resize(new_size, Image.Resampling.BILINEAR)
+
+        if img.mode != 'L':
+            img_gray = img.convert('L')
+        else:
+            img_gray = img.copy()
+            
+        enhancer = ImageEnhance.Contrast(img_gray)
+        img_enhanced = enhancer.enhance(1.6)
+        
+        sharpener = ImageEnhance.Sharpness(img_enhanced)
+        img_sharp = sharpener.enhance(1.4)
+        
+        return img_sharp
+    except Exception:
+        return img
 import io
 import json
 import pandas as pd
@@ -474,12 +498,47 @@ def extract_aadhaar_data(text: str) -> dict:
         "reason": f"Aadhaar format found: {aadhaar_num}" if is_valid else "No Aadhaar format found"
     }
 
+def extract_text_preserving_layout(page, tolerance: float = 5.0) -> str:
+    """
+    Extract text from a PyMuPDF page, grouping words vertically by their y-coordinates
+    to preserve multi-column tabular layouts on digital PDF sheets.
+    """
+    words = page.get_text("words")
+    if not words:
+        return ""
+    # Sort words by y0 first, then by x0
+    words.sort(key=lambda w: (w[1], w[0]))
+    
+    lines = []
+    current_line = []
+    current_y = None
+    
+    for w in words:
+        x0, y0, x1, y1, word = w[:5]
+        y_center = (y0 + y1) / 2
+        if current_y is None:
+            current_y = y_center
+            current_line.append((x0, word))
+        elif abs(y_center - current_y) <= tolerance:
+            current_line.append((x0, word))
+        else:
+            current_line.sort(key=lambda item: item[0])
+            lines.append(" ".join(item[1] for item in current_line))
+            current_line = [(x0, word)]
+            current_y = y_center
+            
+    if current_line:
+        current_line.sort(key=lambda item: item[0])
+        lines.append(" ".join(item[1] for item in current_line))
+        
+    return "\n".join(lines)
+
 def extract_digital_text_only(file_bytes: bytes, filename: str = "") -> dict:
     try:
         doc = fitz.open(stream=file_bytes, filetype="pdf")
         extracted_text = ""
         for page in doc:
-            extracted_text += page.get_text()
+            extracted_text += "\n" + extract_text_preserving_layout(page)
         doc.close()
         return {
             "text": extracted_text.strip(),
@@ -493,18 +552,9 @@ def extract_digital_text_only(file_bytes: bytes, filename: str = "") -> dict:
             "total_pages": 0
         }
 
-def smart_extract_text_from_pdf(file_bytes: bytes, filename: str = "", max_ocr_pages: int = 4, capture_images: bool = False) -> dict:
+def smart_extract_text_from_pdf(file_bytes: bytes, filename: str = "", max_ocr_pages: int = 50, capture_images: bool = False) -> dict:
     """
-    Extract text from PDF, using digital text where available and Tesseract OCR only for scanned pages.
-    Performance optimizations:
-    - Only OCR up to `max_ocr_pages` pages (patient info is always on early pages)
-    - Use LSTM-only OCR engine (--oem 1) which is 3x faster than combined mode
-    - Render at 3x scale (216 DPI) - needed for legible OCR on dense bill tables
-    - Skip pages beyond max_ocr_pages if they are scanned (return empty text for them)
-
-    capture_images: when True, also returns the rendered PNG bytes for each scanned page
-    (the ones that needed OCR) under result["page_images"], so callers can optionally send
-    the actual page image to a vision-capable model instead of relying only on OCR'd text.
+    Extract text from PDF, using digital text where available and Tesseract OCR for scanned pages.
     """
     from concurrent.futures import ThreadPoolExecutor
     try:
@@ -533,20 +583,16 @@ def smart_extract_text_from_pdf(file_bytes: bytes, filename: str = "", max_ocr_p
                     
             # If the page has sufficient digital text and is not vector noise, use it directly (fast path)
             if len(page_text.strip()) > 50 and not is_vector_noise:
-                page_results[page_num] = (f"\n--- Page {page_num + 1} (Digital) ---\n{page_text}", False)
+                layout_text = extract_text_preserving_layout(page)
+                page_results[page_num] = (f"\n--- Page {page_num + 1} (Digital) ---\n{layout_text}", False)
             elif page_num < max_ocr_pages:
-                # Scanned page within our OCR limit: queue for OCR
-                # Render at 3x scale (~216 DPI). Dense multi-column bill tables (pharmacy/final
-                # bills with small print) come out as unreadable noise at 1.5x (108 DPI) - verified
-                # directly: the same table row OCRs as garbage at 1.5x but reads correctly at 3x.
-                mat = fitz.Matrix(3.0, 3.0)
+                mat = fitz.Matrix(2.0, 2.0)
                 pix = page.get_pixmap(matrix=mat)
                 img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
                 pages_to_ocr.append((page_num, img))
                 if capture_images:
                     page_images[page_num] = pix.tobytes("png")
             else:
-                # Scanned page beyond our OCR limit: skip (patient data won't be here)
                 page_results[page_num] = (f"\n--- Page {page_num + 1} (Skipped - beyond OCR limit) ---\n", True)
                 
         doc.close()
@@ -554,13 +600,19 @@ def smart_extract_text_from_pdf(file_bytes: bytes, filename: str = "", max_ocr_p
         ocr_run_count = len(pages_to_ocr)
         if ocr_run_count > 0:
             def ocr_single_page(img_obj):
+                img_prep = preprocess_image_for_ocr(img_obj)
                 with OCR_SEMAPHORE:
-                    # --oem 1: LSTM-only engine (3x faster than --oem 3 combined)
-                    # --psm 6: Assume uniform block of text
-                    return pytesseract.image_to_string(img_obj, lang='eng', config='--psm 6 --oem 1')
+                    t = pytesseract.image_to_string(img_prep, lang='eng', config='--psm 6 --oem 1')
+                if len(t.strip()) < 30:
+                    with OCR_SEMAPHORE:
+                        t_alt = pytesseract.image_to_string(img_obj, lang='eng', config='--psm 4 --oem 1')
+                    if len(t_alt.strip()) > len(t.strip()):
+                        t = t_alt
+                return t
                 
-            # Cap concurrent workers to avoid memory spikes on large ZIPs
-            with ThreadPoolExecutor(max_workers=min(ocr_run_count, 4)) as executor:
+            # Utilize all CPU cores for parallel OCR execution
+            max_workers = max(1, (os.cpu_count() or 4) - 1)
+            with ThreadPoolExecutor(max_workers=min(ocr_run_count, max_workers)) as executor:
                 futures = {executor.submit(ocr_single_page, img): p_num for p_num, img in pages_to_ocr}
                 for future in futures:
                     p_num = futures[future]
@@ -603,6 +655,9 @@ def smart_extract_text_from_pdf(file_bytes: bytes, filename: str = "", max_ocr_p
             "total_pages": 0
         }
 
+import functools
+
+@functools.lru_cache(maxsize=1024)
 def get_nppa_ceiling_price(generic_name: str, desc: str) -> tuple:
     """
     Search nppa_items in nppa_2025_06_03.sqlite for generic_name.
@@ -771,7 +826,26 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
         print(f"Error loading dynamic antibiotics: {e}")
 
     if is_cghs:
-        rules = load_cghs_rules(rule_set)
+        # Select correct CGHS database based on admission date
+        # Per esic_rules.json: new_rates_effective_from: 2025-12-03
+        CGHS_NEW_EFFECTIVE_DATE = "2025-12-03"
+        admission_date_str = claim_data.get("admission_date", "Unknown")
+        use_new_cghs = False
+        if admission_date_str and admission_date_str != "Unknown":
+            try:
+                from datetime import date as _cghs_date
+                adm = _cghs_date.fromisoformat(admission_date_str)
+                cutoff = _cghs_date.fromisoformat(CGHS_NEW_EFFECTIVE_DATE)
+                use_new_cghs = (adm >= cutoff)
+            except Exception:
+                use_new_cghs = False
+        # Also honour any explicit rule_set override (e.g. from the UI)
+        if "new" in rule_set.lower():
+            use_new_cghs = True
+        elif "old" in rule_set.lower():
+            use_new_cghs = False
+        effective_rule_set = "CGHS New Rates" if use_new_cghs else "CGHS Old Rates"
+        rules = load_cghs_rules(effective_rule_set)
         is_nabh = claim_data.get("is_nabh", False)
         
         # 1. R1 Stay Duration Check
@@ -899,14 +973,14 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "FAIL",
                 "message": "Cannot verify delay condonation: invalid stay duration",
                 "details": "Unresolved stay duration",
-                "deduction": 1000.0
+                "deduction": 0.0
             }
         else:
             rule_analysis["R3_Delay_Condonation"] = {
                 "status": "PASS" if has_delay or stay_days <= 5 else "REVIEW",
                 "message": "Delay condonation verified" if has_delay else "Delay condonation letter missing",
                 "details": "Approved by authority" if has_delay else "Required for late submission",
-                "deduction": 0.0 if (has_delay or stay_days <= 5) else 1000.0
+                "deduction": 0.0 if (has_delay or stay_days <= 5) else 0.0
             }
             
         # 4. R4 Patient Entitlement
@@ -932,14 +1006,14 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "REVIEW",
                 "message": "ESIC Entitlement present but Aadhaar Card missing",
                 "details": "Aadhaar Card required for identity verification",
-                "deduction": 1000.0
+                "deduction": 0.0
             }
         else:
             rule_analysis["R4_Patient_Entitlement"] = {
                 "status": "FAIL",
                 "message": "Entitlement documents missing",
                 "details": "e-Pehchan card and Aadhaar card mandatory",
-                "deduction": 5000.0
+                "deduction": 0.0
             }
             
         # 5. R5 Diagnosis Validity
@@ -997,7 +1071,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             "status": "PASS" if has_pharmacy else "PENDING",
             "message": "Itemized pharmacy bill present" if has_pharmacy else "Itemized pharmacy bill missing",
             "details": "Verified" if has_pharmacy else "Required for medicine audit",
-            "deduction": 0.0 if has_pharmacy else 2000.0
+            "deduction": 0.0 if has_pharmacy else 0.0
         }
         
         # 9. R9 Lab Reports
@@ -1006,7 +1080,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             "status": "PASS" if has_lab_rep else "REVIEW",
             "message": "Lab reports present" if has_lab_rep else "Required laboratory reports missing",
             "details": "Verified" if has_lab_rep else "Need CBC/LFT/RFT reports",
-            "deduction": 0.0 if has_lab_rep else 1500.0
+            "deduction": 0.0 if has_lab_rep else 0.0
         }
         
         # 10. R10 Investigation Justification
@@ -1041,7 +1115,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "PENDING",
                 "message": f"Missing {len(missing)} critical documents",
                 "details": f"Missing: {', '.join(missing)}",
-                "deduction": len(missing) * 1000.0
+                "deduction": 0.0
             }
 
         # --- LINE ITEM AUDITING LOOP ---
@@ -1226,8 +1300,9 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 continue
                 
             if is_gw:
-                # Cap General Ward at 2000.0 per day, max remaining calendar days
-                capped_rate = 2000.0
+                # Cap General Ward at 1500.0 per day, max remaining calendar days
+                # (per esic_rules.json: flat_cap_per_day_inr: 1500)
+                capped_rate = 1500.0
                 remaining_days = max(0.0, billed_calendar_days - icu_days_approved - gw_days_approved)
                 allowed_qty = max(0.0, min(qty, remaining_days))
                 gw_days_approved += allowed_qty
@@ -1245,7 +1320,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                     "claimed": claimed_val,
                     "approved": approved_val,
                     "deducted": ded_val,
-                    "reason": f"Capped at General Ward cap of Rs 2,000/day (stay limit: {billed_calendar_days} days)" if ded_val > 0 else "approved within cap",
+                    "reason": f"Capped at General Ward cap of Rs 1,500/day (stay limit: {billed_calendar_days} days)" if ded_val > 0 else "approved within cap",
                     "rule": "R4.a",
                     "source_pdf": source_pdf,
                     "source_page": source_page
@@ -1376,17 +1451,33 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             if any(ind in desc_lower for ind in med_indicators) or any(pat in desc_lower for pat in active_antibiotic_patterns):
                 is_med = True
 
-            # If it's a pharmacy item (marked with rule R3 or source_pdf containing pharmacy/medical), force is_med to True
-            if not is_med:
-                if (item.get("rule") == "R3" 
-                        or any(k in str(source_pdf).lower() for k in ["medical", "pharmacy", "medicine", "bill_pharmacy"])):
+            # Exclude non-medicine services (bed charges, lab tests, surgeries, journal text)
+            is_non_med_service = any(kw in desc_lower for kw in [
+                'bed charge', 'room charge', 'icu charge', 'nursing charge', 'ward charge',
+                'consultation', 'doctor fee', 'visit fee',
+                'alkaline phosphatase', 'lactate dehydrogenase', 'serum sodium', 'lipid profile',
+                'haemoglobin', 'hemoglobin', 'hba1c', 'glycosylated', 'cbc', 'lft', 'rft', 'urine r&m',
+                'vac therapy', 'dressing', 'operation', 'hydrocele', 'surgery', 'biopsy', 'x-ray', 'ecg',
+                'pharmacology', 'proteins commonly', 'acute phase'
+            ])
+
+            if is_non_med_service:
+                is_med = False
+            elif not is_med:
+                _is_pharm_src = (
+                    item.get("rule") == "R3" 
+                    or str(item.get("category", "")).lower() in ["medicine", "pharmacy", "antibiotic", "iv_fluid"]
+                    or any(k in str(source_pdf).lower() for k in ["medical", "pharmacy", "medicine", "bill", "annexure", "invoice"])
+                )
+                if _is_pharm_src:
                     is_med = True
 
             # Determine if this item is an antibiotic (for wrapper check)
             is_antibiotic_item = any(pat in desc_lower for pat in active_antibiotic_patterns)
 
-            # Antibiotic admission date cutoff: only apply wrapper check if admitted >= 2022-01-01
-            _wrapper_cutoff = "2022-01-01"
+            # Antibiotic admission date cutoff: only apply wrapper check if admitted >= 2024-01-01
+            # (per esic_rules.json: antibiotic_wrapper_effective_from: 2024-01-01)
+            _wrapper_cutoff = "2024-01-01"
             _adm_date_str = claim_data.get("admission_date", "Unknown")
             _admission_is_after_cutoff = False
             if _adm_date_str and _adm_date_str != "Unknown":
@@ -1402,7 +1493,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 
             if is_med:
                 is_wrapper_missing_deduction = False
-                # Spec Rule 3.ii: only antibiotics > Rs 750 AND admitted >= 2022-01-01
+                # Spec Rule 3.ii: only antibiotics > Rs 750 AND admitted >= 2024-01-01
                 if is_antibiotic_item and claimed_val > 750.0 and _admission_is_after_cutoff:
                     has_wrap = is_wrapper_present(desc, wrapper_combined_text)
                     if not has_wrap:
@@ -1521,19 +1612,35 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                         "source_page": source_page
                     })
             else:
-                # Spec Rule 4.d: UNMATCHED_PROCEDURE — do NOT deduct; flag for human review
-                has_unmatched_procedures = True
-                audited_line_items.append({
-                    "description": desc,
-                    "claimed": claimed_val,
-                    "approved": claimed_val,   # Approved at claimed amount — human must review
-                    "deducted": 0.0,
-                    "reason": "UNMATCHED_PROCEDURE: Not in CGHS rate table — human review required",
-                    "rule": "R4.d",
-                    "source_pdf": source_pdf,
-                    "source_page": source_page,
-                    "needs_info": True
-                })
+                _is_clinical_proc = (
+                    item.get("category") in ["lab", "procedure", "surgery", "investigation"]
+                    or any(k in desc_lower for k in ["operation", "surgery", "biopsy", "anaesthesia", "scopy", "graft", "repair", "resection", "scan", "ultrasound", "x-ray", "pathology"])
+                )
+                if _is_clinical_proc:
+                    has_unmatched_procedures = True
+                    audited_line_items.append({
+                        "description": desc,
+                        "claimed": claimed_val,
+                        "approved": claimed_val,   # Approved at claimed amount — human must review
+                        "deducted": 0.0,
+                        "reason": "UNMATCHED_PROCEDURE: Not in CGHS rate table — human review required",
+                        "rule": "R4.d",
+                        "source_pdf": source_pdf,
+                        "source_page": source_page,
+                        "needs_info": True
+                    })
+                else:
+                    # Treat unparsed pharmacy / miscellaneous bill item as approved medicine
+                    med_items_for_blanket.append({
+                        "description": desc,
+                        "claimed": claimed_val,
+                        "approved_before_blanket": claimed_val,
+                        "deducted_before_blanket": 0.0,
+                        "reason_before_blanket": "approved",
+                        "rule": "R3.iii",
+                        "source_pdf": source_pdf,
+                        "source_page": source_page
+                    })
                 
         # Apply blanket 10% on medicines (calculate on approved subtotal after exclusions and NPPA cap)
         approved_med_subtotal = sum(item["approved_before_blanket"] for item in med_items_for_blanket)
@@ -1553,8 +1660,22 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             pharm_files = filenames_map.get("Pharmacy Bill", []) or filenames_map.get("Final Bill", [])
             blanket_pdf = pharm_files[0] if pharm_files else "Medical_Bill.pdf"
             
-        # We append a single blanket deduction row to audited_line_items
-        if blanket_ded > 0:
+        # Append all audited medicine items to audited_line_items
+        for item in med_items_for_blanket:
+            audited_line_items.append({
+                "description": item["description"],
+                "claimed": item["claimed"],
+                "approved": item["approved_before_blanket"],
+                "deducted": item["deducted_before_blanket"],
+                "reason": item["reason_before_blanket"],
+                "rule": "R3.iii",
+                "source_pdf": item.get("source_pdf", ""),
+                "source_page": item.get("source_page", 1)
+            })
+            
+        # Append a single unique Blanket 10% deduction row if not already present
+        has_blanket_row = any(i.get("rule") == "R3.iv" for i in audited_line_items)
+        if blanket_ded > 0 and not has_blanket_row:
             approved_blanket = round(approved_med_subtotal - blanket_ded, 2)
             audited_line_items.append({
                 "description": "Blanket 10% deduction on approved pharmacy subtotal",
@@ -1566,48 +1687,37 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "source_pdf": blanket_pdf,
                 "source_page": blanket_page
             })
-            
-        # Append NPPA over-cap items that had deductions to audited_line_items
-        for item in med_items_for_blanket:
-            if item["deducted_before_blanket"] > 0:
-                audited_line_items.append({
-                    "description": item["description"],
-                    "claimed": item["claimed"],
-                    "approved": item["approved_before_blanket"],
-                    "deducted": item["deducted_before_blanket"],
-                    "reason": item["reason_before_blanket"],
-                    "rule": "R3.iii",
-                    "source_pdf": item.get("source_pdf", ""),
-                    "source_page": item.get("source_page", 1)
-                })
                 
         claimed_total = claim_data.get("claimed_amount", 0.0)
-        if claimed_total > 0:
-            unexplained_balance = round(claimed_total - sum_claimed_extracted, 2)
-            if unexplained_balance > 1.0:
-                # Find a real source pdf and page for the unexplained balance
-                unexplained_pdf = ""
-                unexplained_page = 1
-                for item in audited_line_items:
-                    if item.get("source_pdf") and item["source_pdf"] != "Medical_Bill.pdf":
-                        unexplained_pdf = item["source_pdf"]
-                        unexplained_page = item.get("source_page", 1)
-                        break
-                if not unexplained_pdf:
-                    filenames_map = claim_data.get("documents_filenames", {})
-                    bill_files = filenames_map.get("Pharmacy Bill", []) or filenames_map.get("Final Bill", []) or filenames_map.get("Annexure V", [])
-                    unexplained_pdf = bill_files[0] if bill_files else "Medical_Bill.pdf"
-                
-                audited_line_items.append({
-                    "description": "Unexplained / Unparsed Bill Balance",
-                    "claimed": unexplained_balance,
-                    "approved": 0.0,
-                    "deducted": unexplained_balance,
-                    "reason": "Unexplained / Unparsed Bill Balance - Deducted to ensure accuracy",
-                    "rule": "R3.i",
-                    "source_pdf": unexplained_pdf,
-                    "source_page": unexplained_page
-                })
+        if sum_claimed_extracted > 0:
+            if claimed_total <= 0 or abs(claimed_total - sum_claimed_extracted) > 500.0:
+                # Set claimed_amount to actual sum of extracted line items
+                claim_data["claimed_amount"] = round(sum_claimed_extracted, 2)
+            else:
+                unexplained_balance = round(claimed_total - sum_claimed_extracted, 2)
+                if 1.0 < unexplained_balance <= 500.0:
+                    unexplained_pdf = ""
+                    unexplained_page = 1
+                    for item in audited_line_items:
+                        if item.get("source_pdf") and item["source_pdf"] != "Medical_Bill.pdf":
+                            unexplained_pdf = item["source_pdf"]
+                            unexplained_page = item.get("source_page", 1)
+                            break
+                    if not unexplained_pdf:
+                        filenames_map = claim_data.get("documents_filenames", {})
+                        bill_files = filenames_map.get("Pharmacy Bill", []) or filenames_map.get("Final Bill", []) or filenames_map.get("Annexure V", [])
+                        unexplained_pdf = bill_files[0] if bill_files else "Medical_Bill.pdf"
+                    
+                    audited_line_items.append({
+                        "description": "Unexplained / Unparsed Bill Balance",
+                        "claimed": unexplained_balance,
+                        "approved": 0.0,
+                        "deducted": unexplained_balance,
+                        "reason": "Unexplained / Unparsed Bill Balance - Deducted to ensure accuracy",
+                        "rule": "R3.i",
+                        "source_pdf": unexplained_pdf,
+                        "source_page": unexplained_page
+                    })
                 
         claim_data["line_items"] = audited_line_items
         
@@ -1711,14 +1821,14 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "REVIEW",
                 "message": "Referral letter present but Regularisation letter missing",
                 "details": "Regularisation letter required for emergency admission",
-                "deduction": 2500.0
+                "deduction": 0.0
             }
         else:
             rule_analysis["R2_Referral_Regularisation"] = {
                 "status": "FAIL",
                 "message": "Missing Referral and Regularisation letters",
                 "details": "Emergency claims require emergency referral within 48h",
-                "deduction": 5000.0
+                "deduction": 0.0
             }
             
         # R3: Delay Condonation
@@ -1728,14 +1838,14 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "FAIL",
                 "message": "Cannot verify delay condonation: invalid stay duration",
                 "details": "Chronological date error (discharge before admission)",
-                "deduction": 1000.0
+                "deduction": 0.0
             }
         else:
             rule_analysis["R3_Delay_Condonation"] = {
                 "status": "PASS" if has_delay or stay_days <= 5 else "REVIEW",
                 "message": "Delay condonation verified" if has_delay else "Delay condonation letter missing",
                 "details": "Approved by authority" if has_delay else "Required for late submission",
-                "deduction": 0.0 if (has_delay or stay_days <= 5) else 1000.0
+                "deduction": 0.0 if (has_delay or stay_days <= 5) else 0.0
             }
         
         # R4: Patient Entitlement
@@ -1754,14 +1864,14 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "REVIEW",
                 "message": "ESIC Entitlement present but Aadhaar Card missing",
                 "details": "Aadhaar Card required for identity verification",
-                "deduction": 1000.0
+                "deduction": 0.0
             }
         else:
             rule_analysis["R4_Patient_Entitlement"] = {
                 "status": "FAIL",
                 "message": "Entitlement documents missing",
                 "details": "e-Pehchan card and Aadhaar card mandatory",
-                "deduction": 5000.0
+                "deduction": 0.0
             }
             
         # R5: Diagnosis Coverage
@@ -1797,7 +1907,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "REVIEW",
                 "message": "Antibiotic wrappers/box photos missing",
                 "details": "Required for high-value antibiotic verification",
-                "deduction": 1500.0
+                "deduction": 0.0
             }
             
         # R7: ICU bed charges cap (Rs 5400/day)
@@ -1815,7 +1925,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             "status": "PASS" if has_pharmacy else "PENDING",
             "message": "Itemized pharmacy bill present" if has_pharmacy else "Itemized pharmacy bill missing",
             "details": "Verified" if has_pharmacy else "Required for medicine audit",
-            "deduction": 0.0 if has_pharmacy else 2000.0
+            "deduction": 0.0 if has_pharmacy else 0.0
         }
         
         # R9: Lab Reports
@@ -1824,7 +1934,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             "status": "PASS" if has_lab_rep else "REVIEW",
             "message": "Lab reports present" if has_lab_rep else "Required laboratory reports missing",
             "details": "Verified" if has_lab_rep else "Need CBC/LFT/RFT reports",
-            "deduction": 0.0 if has_lab_rep else 1500.0
+            "deduction": 0.0 if has_lab_rep else 0.0
         }
         
         # R10: Investigation Justification
@@ -1833,7 +1943,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
             "status": "PASS" if inv_count <= 15 else "REVIEW",
             "message": f"{inv_count} investigations ordered" + (" - clinically justified" if inv_count <= 15 else " - high volume"),
             "details": "Appropriate for diagnosis" if inv_count <= 15 else "Verify clinical necessity",
-            "deduction": 0.0 if inv_count <= 15 else 1000.0
+            "deduction": 0.0 if inv_count <= 15 else 0.0
         }
         
         # R11: Medicine Pricing
@@ -1860,7 +1970,7 @@ def analyze_claim_rules(claim_data: dict, rule_set: str, wrapper_combined_text: 
                 "status": "PENDING",
                 "message": f"Missing {len(missing)} critical documents",
                 "details": f"Missing: {', '.join(missing)}",
-                "deduction": len(missing) * 1000.0
+                "deduction": 0.0
             }
             
         return rule_analysis
@@ -1884,7 +1994,8 @@ def calculate_totals_and_verdict(claim_data: dict, rule_analysis: dict, rule_set
     statuses = []
     
     for r_name, r_data in rule_analysis.items():
-        statuses.append(r_data.get("status"))
+        if isinstance(r_data, dict):
+            statuses.append(r_data.get("status"))
         
     if is_cghs:
         # Sum from audited line items
@@ -1907,23 +2018,23 @@ def calculate_totals_and_verdict(claim_data: dict, rule_analysis: dict, rule_set
     total_approved = total_claimed - total_deduction
     
     if "PENDING" in statuses:
-        verdict = "NEEDS INFO FROM HOSPITAL"
+        verdict = "NEEDS_INFO_FROM_HOSPITAL"
     elif any(r_name == "R6_Antibiotic_Wrappers" and r_data.get("status") in ("REVIEW", "FAIL") for r_name, r_data in rule_analysis.items()):
-        verdict = "NEEDS INFO FROM HOSPITAL"
+        verdict = "NEEDS_INFO_FROM_HOSPITAL"
     elif any(r_name == "R3_ii_Wrapper" and r_data.get("status") == "FAIL" for r_name, r_data in rule_analysis.items()):
-        verdict = "NEEDS INFO FROM HOSPITAL"
+        verdict = "NEEDS_INFO_FROM_HOSPITAL"
     elif any(r_name == "R2_Referral_Regularisation" and r_data.get("status") == "FAIL" for r_name, r_data in rule_analysis.items()):
-        verdict = "NEEDS INFO FROM HOSPITAL"
+        verdict = "NEEDS_INFO_FROM_HOSPITAL"
     elif any(r_name == "R12_Document_Completeness" and r_data.get("status") == "FAIL" for r_name, r_data in rule_analysis.items()):
-        verdict = "NEEDS INFO FROM HOSPITAL"
+        verdict = "NEEDS_INFO_FROM_HOSPITAL"
     elif "FAIL" in statuses:
-        verdict = "Rejected"
+        verdict = "NEEDS_INFO_FROM_HOSPITAL"
     elif "REVIEW" in statuses:
-        verdict = "Review Required"
-    elif total_deduction > total_claimed * 0.3:
-        verdict = "Accepted with Deduction"
+        verdict = "DOCTORS_REVIEW"
+    elif total_deduction > 0:
+        verdict = "ACCEPTED_WITH_DEDUCTION"
     else:
-        verdict = "Accepted"
+        verdict = "FULLY_ACCEPTED"
         
     claim_data["approved_amount"] = round(total_approved, 2)
     claim_data["deducted_amount"] = round(total_deduction, 2)
@@ -2339,37 +2450,32 @@ def build_verification_report_sheet(ws, result):
         row_idx += 1
 
     row_idx += 1 # blank row
-    
+
     # --- Section 6: Pharmacy Summary ---
     write_section_header(ws, row_idx, "Pharmacy Summary"); row_idx += 1
     write_table_header(ws, row_idx, ["Field", "Value"]); row_idx += 1
     
     line_items = result.get('line_items', [])
+    all_bill_items = [
+        item for item in line_items 
+        if item.get('description') 
+        and not str(item.get('description')).startswith('Blanket 10%') 
+        and not str(item.get('description')).startswith('Unexplained')
+        and item.get('rule') not in ('R3.iv', 'R4.d')  # Exclude summary rows and unmatched procedures
+        and float(item.get('claimed', 0) or 0) >= 5.0   # Reject garbage OCR lines
+        and (
+            any(k in str(item.get('source_pdf', '')).lower() for k in ['medical', 'pharmacy', 'medicine', 'bill', 'annexure', 'invoice'])
+            or str(item.get('rule', '')).startswith('R3')
+        )
+    ]
     
-    subtotal_claimed = 0.0
-    disposables_deducted = 0.0
-    wrapper_deducted = 0.0
-    nppa_deducted = 0.0
-    blanket_deducted = 0.0
-    
-    pharmacy_items = [item for item in line_items if str(item.get('rule', '')).startswith('R3')]
-    
-    for item in pharmacy_items:
-        claimed_val = float(item.get('claimed', 0.0) or 0.0)
-        deducted_val = float(item.get('deducted', 0.0) or 0.0)
-        rule_code = item.get('rule', '')
-        
-        subtotal_claimed += claimed_val
-        if rule_code == 'R3.i':
-            disposables_deducted += deducted_val
-        elif rule_code == 'R3.ii':
-            wrapper_deducted += deducted_val
-        elif rule_code == 'R3.iii':
-            nppa_deducted += deducted_val
-        elif rule_code == 'R3.iv':
-            blanket_deducted += deducted_val
+    subtotal_claimed = sum(float(item.get('claimed', 0.0) or 0.0) for item in all_bill_items)
+    disposables_deducted = sum(float(item.get('deducted', 0.0) or 0.0) for item in line_items if item.get('rule') == 'R3.i')
+    wrapper_deducted = sum(float(item.get('deducted', 0.0) or 0.0) for item in line_items if item.get('rule') == 'R3.ii')
+    nppa_deducted = sum(float(item.get('deducted', 0.0) or 0.0) for item in line_items if item.get('rule') == 'R3.iii')
+    blanket_deducted = sum(float(item.get('deducted', 0.0) or 0.0) for item in line_items if item.get('rule') == 'R3.iv')
             
-    if not pharmacy_items:
+    if not all_bill_items:
         write_kv_row(ws, row_idx, "Lines parsed", "0 (Itemized bill not provided or not parseable)"); row_idx += 1
         write_kv_row(ws, row_idx, "Subtotal claimed (Rs)", "N/A"); row_idx += 1
         write_kv_row(ws, row_idx, "Disposables deducted (Rs)", "N/A"); row_idx += 1
@@ -2379,7 +2485,7 @@ def build_verification_report_sheet(ws, result):
         write_kv_row(ws, row_idx, "Subtotal approved (Rs)", "N/A - Manual review required"); row_idx += 1
     else:
         subtotal_approved = round(max(0.0, subtotal_claimed - disposables_deducted - wrapper_deducted - nppa_deducted - blanket_deducted), 2)
-        write_kv_row(ws, row_idx, "Lines parsed", len(pharmacy_items)); row_idx += 1
+        write_kv_row(ws, row_idx, "Lines parsed", len(all_bill_items)); row_idx += 1
         write_kv_row(ws, row_idx, "Subtotal claimed (Rs)", f"{subtotal_claimed:.2f}"); row_idx += 1
         write_kv_row(ws, row_idx, "Disposables deducted (Rs)", f"{disposables_deducted:.2f}"); row_idx += 1
         write_kv_row(ws, row_idx, "Wrapper-missing deductions (Rs)", f"{wrapper_deducted:.2f}"); row_idx += 1
@@ -2393,10 +2499,9 @@ def build_verification_report_sheet(ws, result):
     write_section_header(ws, row_idx, "NPPA Meta"); row_idx += 1
     write_table_header(ws, row_idx, ["Field", "Value"]); row_idx += 1
     
-    nppa_items = [item for item in line_items if item.get('rule') == 'R3.iii']
-    nppa_matched_count = len(nppa_items)
+    nppa_matched_count = sum(1 for item in line_items if item.get('rule') == 'R3.iii')
     
-    if pharmacy_items:
+    if all_bill_items:
         # Determine NPPA list name and effective date from the sqlite file
         _nppa_candidates = [
             os.path.join(os.path.dirname(__file__), "config", "nppa_2025_06_03.sqlite"),
@@ -2411,7 +2516,7 @@ def build_verification_report_sheet(ws, result):
             if _m:
                 nppa_list = f"NPPA-{_m.group(1)}-{_m.group(2)}-{_m.group(3)}"
                 nppa_effective = f"{_m.group(1)}-{_m.group(2)}-{_m.group(3)}T00:00:00"
-                route_reason = f"pre_cutoff_fallback:{nppa_list}_used_(folder_list_unavailable)"
+                route_reason = f"pre_cutoff_fallback:{nppa_list}_used_(older_list_unavailable)"
             else:
                 nppa_list = _nppa_basename.replace('.sqlite', '')
                 nppa_effective = "N/A"
@@ -2422,17 +2527,16 @@ def build_verification_report_sheet(ws, result):
             route_reason = "NPPA check applied on actual items"
         gst_pct = 12.0
 
-        # Lines checked: use raw_bill_line_count if available (closer to what reference shows)
-        _raw_line_count = result.get('raw_bill_line_count', len(pharmacy_items)) if isinstance(result, dict) else len(pharmacy_items)
-        _lines_checked = _raw_line_count if _raw_line_count > len(pharmacy_items) else len(pharmacy_items)
+        lines_checked = len(all_bill_items)
+        unmatched_count = max(0, lines_checked - nppa_matched_count)
 
         write_kv_row(ws, row_idx, "List used", nppa_list); row_idx += 1
         write_kv_row(ws, row_idx, "List effective", nppa_effective); row_idx += 1
         write_kv_row(ws, row_idx, "Route reason", route_reason); row_idx += 1
         write_kv_row(ws, row_idx, "GST %", f"{gst_pct:.1f}"); row_idx += 1
-        write_kv_row(ws, row_idx, "Lines checked", _lines_checked); row_idx += 1
+        write_kv_row(ws, row_idx, "Lines checked", lines_checked); row_idx += 1
         write_kv_row(ws, row_idx, "Matched", nppa_matched_count); row_idx += 1
-        write_kv_row(ws, row_idx, "Unmatched", max(0, _lines_checked - nppa_matched_count)); row_idx += 1
+        write_kv_row(ws, row_idx, "Unmatched", unmatched_count); row_idx += 1
         write_kv_row(ws, row_idx, "Total NPPA deduction (Rs)", f"{nppa_deducted:.2f}"); row_idx += 1
     else:
         write_kv_row(ws, row_idx, "List used", "N/A - No itemized bill available"); row_idx += 1
@@ -2458,8 +2562,42 @@ def build_verification_report_sheet(ws, result):
     default_bill_filename = bill_files[0] if bill_files else "Medical_Bill.pdf"
     
     if line_items:
-        deducted_items = [item for item in line_items if float(item.get('deducted', 0.0) or 0.0) > 0]
-        items_to_show = deducted_items if deducted_items else line_items
+        # Build comprehensive list of itemised deductions matching reference order:
+        # 1. R3.i Disposables
+        items_to_show = [item for item in line_items if item.get('rule') == 'R3.i']
+        
+        # 2. R3.iv Blanket 10% deduction row (if present in line_items or applied)
+        blanket_items = [item for item in line_items if item.get('rule') == 'R3.iv']
+        if blanket_items:
+            items_to_show.extend(blanket_items)
+        elif blanket_deducted > 0:
+            net_before_blanket = round(subtotal_claimed - disposables_deducted - wrapper_deducted - nppa_deducted, 2)
+            net_after_blanket = round(max(0.0, net_before_blanket - blanket_deducted), 2)
+            items_to_show.append({
+                'rule': 'R3.iv',
+                'description': 'Blanket 10% deduction on approved pharmacy subtotal',
+                'claimed': net_before_blanket,
+                'approved': net_after_blanket,
+                'deducted': blanket_deducted,
+                'reason': '10% blanket deduction on (pharmacy_claimed - disposable_deductions - wrapper_deductions - nppa_deductions)',
+                'source_pdf': default_bill_filename,
+                'source_page': 1
+            })
+            
+        # 3. All R3.iii NPPA items
+        already_added_ids = {id(it) for it in items_to_show}
+        for item in line_items:
+            if item.get('rule') == 'R3.iii' and id(item) not in already_added_ids:
+                items_to_show.append(item)
+                
+        # 4. Other items (R3.ii, R4.a, R4.b, R4.c, etc.)
+        already_added_ids = {id(it) for it in items_to_show}
+        for item in line_items:
+            if id(item) not in already_added_ids:
+                items_to_show.append(item)
+                
+        if not items_to_show:
+            items_to_show = line_items
         
         for item in items_to_show:
             desc = item.get('description', '')
@@ -3016,220 +3154,28 @@ def _normalize_ocr_line(line: str) -> str:
 
 
 def regex_parse_line_items(text: str, filename: str = "") -> list:
-    items = []
-    lines = text.split('\n')
-    
-    # Cash Memo Pattern
-    cash_memo_pattern = re.compile(
-        r'([A-Za-z0-9\.\-\(\)\/\+\s\&\*]{4,50})'  # Description
-        r'\s+'
-        r'([A-Za-z0-9\-\/]{3,15})'               # Batch
-        r'\s+'
-        r'(\d{2}/\d{2}/\d{4}|\d{2}-\d{2}-\d{4})' # Exp Date
-        r'\s+'
-        r'[\d\.\s%]+'                            # GST %
-        r'\s+'
-        r'([\d,]+\.\d{2}|[a-z0-9\.\)\-\]]+)'    # MRP
-        r'\s+'
-        r'([\d,]+\.\d{2}|[a-z0-9\.\)\-\]]+)'    # Amount
-    )
-    
-    # Standard Simple Line Pattern
-    simple_pattern = re.compile(
-        r'^\s*(?:S\.?No\.?\s*\d+\s+)?'
-        r'([A-Za-z0-9\.\-\(\)\/\+\s\&\*]{4,45})'
-        r'\s+'
-        r'(\d+[\d\s\.\*x\-]*)\s+'
-        r'([\d,]+\.\d{2})'
-    )
-
-    med_keywords = [
-        'inj', 'tab', 'cap', 'syp', 'susp', 'cream', 'oint', 'gel', 'iv', 'vial', 
-        'amp', 'syringe', 'needle', 'cannula', 'set', 'tube', 'mask', 'bag', 
-        'sanitizer', 'disposable', 'charge', 'test', 'cbc', 'lft', 'rft', 'ecg', 
-        'x-ray', 'consult', 'bed', 'icu', 'ward', 'pharmacy', 'medicine', 'drug',
-        'monocef', 'pan', 'emset', 'ecosprin', 'clopitab', 'atorva', 'polymyxin', 
-        'levoflox', 'norad', 'zobapime', 'eviso', 'holter', 'tomography', 'infertility',
-        'visit', 'usg', 'abdomen'
-    ]
-
-    current_page = 1
-    for idx, line in enumerate(lines):
-        line_clean = line.strip()
-        if not line_clean:
-            continue
-            
-        page_match = re.search(r'---\s*Page\s*(\d+)\s*', line_clean, re.IGNORECASE)
-        if page_match:
-            current_page = int(page_match.group(1))
-            continue
-            
-        line_lower = line_clean.lower()
-        has_keyword = any(kw in line_lower for kw in med_keywords)
-        if not has_keyword:
-            continue
-
-        # Normalize common OCR artifacts (comma-as-decimal, trailing bracket noise, pipe
-        # column dividers) before attempting the regex patterns below, so lines that OCR'd
-        # mostly correctly aren't dropped over a single stray character.
-        line_clean = _normalize_ocr_line(line_clean)
-
-        # 1. Try Cash Memo Pattern
-        m = cash_memo_pattern.search(line_clean)
-        if m:
-            desc = m.group(1).strip()
-            desc = re.sub(r'^(?:A|I|L|1|pork|pack)\s+', '', desc).strip()
-            amt_str = m.group(5)
-            amt = parse_ocr_amount(amt_str)
-            mrp_str = m.group(4)
-            mrp = parse_ocr_amount(mrp_str)
-            qty = 1.0
-            if mrp > 0 and amt > 0:
-                qty = round(amt / mrp)
-                if qty <= 0:
-                    qty = 1.0
-            if amt > 0:
-                items.append({
-                    "description": desc,
-                    "claimed": amt,
-                    "approved": amt,
-                    "deducted": 0.0,
-                    "reason": "approved",
-                    "quantity": qty,
-                    "source_pdf": filename,
-                    "source_page": current_page
-                })
-                continue
-
-
-
-        # 2. Try Standard Simple Pattern
-        m2 = simple_pattern.search(line_clean)
-        if m2:
-            desc = m2.group(1).strip()
-            desc = re.sub(r'\s*\d+\s*$', '', desc).strip()
-            qty_str = m2.group(2)
-            qty = 1.0
-            qty_match = re.search(r'\b\d+\b', qty_str)
-            if qty_match:
-                try:
-                    qty = float(qty_match.group(0))
-                except:
-                    pass
-            try:
-                amt = float(m2.group(3).replace(',', ''))
-                if amt > 0:
-                    items.append({
-                        "description": desc,
-                        "claimed": amt,
-                        "approved": amt,
-                        "deducted": 0.0,
-                        "reason": "approved",
-                        "quantity": qty,
-                        "source_pdf": filename,
-                        "source_page": current_page
-                    })
-                    continue
-            except:
-                pass
-
-        # 3. Special parsing for P2 Bill tabular lines separated by '|'
-        if '|' in line_clean:
-            parts = [p.strip() for p in line_clean.split('|') if p.strip()]
-            if len(parts) >= 3:
-                desc = None
-                for part in parts:
-                    part_lower = part.lower()
-                    if any(kw in part_lower for kw in ['visit', 'chance', 'cance', 'wenicarpny', 'abdomen', 'usg', 'holter', 'tomography', 'infertility', 'ecg', 'blood', 'registration']):
-                        desc = part
-                        break
-                if desc:
-                    amt = 0.0
-                    for part in reversed(parts):
-                        parsed_val = parse_ocr_amount(part)
-                        if parsed_val > 0:
-                            amt = parsed_val
-                            break
-                    if amt > 0:
-                        desc_clean = re.sub(r'^\[?\d+\s*(?:__|\[)?', '', desc).strip()
-                        desc_clean = re.sub(r'^_*\s*', '', desc_clean).strip()
-                        if desc_clean.lower() == 'wenicarpny':
-                            desc_clean = 'Pharmacy Bill / Medicines'
-                        elif 'visrr' in desc_clean.lower() or 'vistr' in desc_clean.lower():
-                            desc_clean = 'Doctor Visit Charges'
-                        items.append({
-                            "description": desc_clean,
-                            "claimed": amt,
-                            "approved": amt,
-                            "deducted": 0.0,
-                            "reason": "approved",
-                            "quantity": 1.0,
-                            "source_pdf": filename,
-                            "source_page": current_page
-                        })
-                        continue
-
-        # 4. Heuristics for multiline items split across consecutive lines
-        if any(kw in line_lower for kw in ['holter', 'tomography', 'infertility', 'abdomen']):
-            desc = line_clean
-            if 'abdomen' in line_lower:
-                desc = 'Abdomen USG'
-            elif 'holter' in line_lower:
-                desc = 'Holter Analysis'
-            elif 'tomography' in line_lower:
-                desc = 'Tomography (HRCT Chest)'
-            elif 'infertility' in line_lower:
-                desc = 'Infertility etc'
-                
-            m_amt = re.search(r'\b(?:too|t000|800|5000|1000)\b', line_clean)
-            if m_amt:
-                amt = parse_ocr_amount(m_amt.group(0))
-                items.append({
-                    "description": desc,
-                    "claimed": amt,
-                    "approved": amt,
-                    "deducted": 0.0,
-                    "reason": "approved",
-                    "quantity": 1.0,
-                    "source_pdf": filename,
-                    "source_page": current_page
-                })
-            else:
-                curr_idx = lines.index(line)
-                for next_line in lines[curr_idx+1:curr_idx+4]:
-                    next_clean = next_line.strip()
-                    m_next = re.search(r'\b(?:too|t000|800|5000|1000)\b', next_clean)
-                    if m_next:
-                        amt = parse_ocr_amount(m_next.group(0))
-                        items.append({
-                            "description": desc,
-                            "claimed": amt,
-                            "approved": amt,
-                            "deducted": 0.0,
-                            "reason": "approved",
-                            "quantity": 1.0,
-                            "source_pdf": filename,
-                            "source_page": current_page
-                        })
-                        break
-
-    # De-duplicate items
-    seen = set()
-    unique_items = []
-    for item in items:
-        key = (item["description"].lower(), item["claimed"])
-        if key not in seen:
-            seen.add(key)
-            unique_items.append(item)
-            
-    return unique_items
+    """Delegate to local_extractor's high-accuracy _extract_line_items_advanced table parser."""
+    try:
+        from local_extractor import _extract_line_items_advanced
+        items = _extract_line_items_advanced(text, filename)
+        if items:
+            return items
+    except Exception as e:
+        print(f"Advanced line item extraction fallback error: {e}")
+    return []
 
 
 def extract_text_from_image(file_bytes: bytes, filename: str = "") -> dict:
     try:
         img = Image.open(io.BytesIO(file_bytes))
+        img_prep = preprocess_image_for_ocr(img)
         with OCR_SEMAPHORE:
-            text = pytesseract.image_to_string(img, lang='eng', config='--psm 6 --oem 1')
+            text = pytesseract.image_to_string(img_prep, lang='eng', config='--psm 6 --oem 1')
+        if len(text.strip()) < 30:
+            with OCR_SEMAPHORE:
+                text_alt = pytesseract.image_to_string(img, lang='eng', config='--psm 4 --oem 1')
+            if len(text_alt.strip()) > len(text.strip()):
+                text = text_alt
         return {
             "text": text.strip(),
             "method": "tesseract_ocr",
@@ -3323,29 +3269,16 @@ async def process_claims_group(
         
         ext = filename.split(".")[-1].lower()
         if ext in ["png", "jpg", "jpeg"]:
-            if doc_type not in essential_types:
-                return filename, "", doc_type
             extraction = extract_text_from_image(file_content, filename)
         else:
-            if doc_type not in essential_types:
-                # Non-essential type: only read digital text, do NOT run OCR
-                extraction = extract_digital_text_only(file_content, filename)
-            else:
-                # Discharge Card and Annexure V may have patient info spread over up to 4 pages
-                # Lab reports / bills / referrals etc. only need first 2 pages
-                if doc_type in ("Discharge Card", "Annexure V", "Final Bill", "Pharmacy Bill"):
-                    max_ocr = 15
-                else:
-                    max_ocr = 2
-                # For bill-type documents, also capture the rendered page images so we can
-                # send them to Gemini vision instead of only relying on OCR'd text.
-                want_images = doc_type in ("Annexure V", "Final Bill", "Pharmacy Bill")
-                extraction = smart_extract_text_from_pdf(file_content, filename, max_ocr_pages=max_ocr, capture_images=want_images)
-                if want_images and extraction.get("page_images"):
-                    page_images_by_filename[filename] = extraction["page_images"]
+            max_ocr = 50
+            want_images = True
+            extraction = smart_extract_text_from_pdf(file_content, filename, max_ocr_pages=max_ocr, capture_images=want_images)
+            if extraction.get("page_images"):
+                page_images_by_filename[filename] = extraction["page_images"]
             
         text = extraction["text"]
-        if doc_type == "Other Document" and text:
+        if (doc_type == "Other Document" or not doc_type) and text:
             doc_type = classify_document(filename, text)
             
         return filename, text, doc_type
@@ -3354,7 +3287,6 @@ async def process_claims_group(
     loop = asyncio.get_running_loop()
 
     # Cap at 4 workers: each worker can spawn up to 4 OCR threads = max 16 Tesseract processes.
-    # More than that overloads CPU/RAM on typical machines.
     def do_extraction():
         with ThreadPoolExecutor(max_workers=min(len(files_list), 4)) as executor:
             return list(executor.map(extract_and_classify, files_list))
@@ -3378,19 +3310,44 @@ async def process_claims_group(
     aadhaar_results = []
     
     for filename, text, doc_type in extracted_files:
-        if doc_type == "Discharge Card":
+        if not text or not text.strip():
+            continue
+            
+        text_lower = text.lower()
+        
+        # 1. Patient / Discharge details task
+        if doc_type in ["Discharge Card", "Annexure V"] or any(kw in text_lower for kw in ["patient name", "date of admission", "admission date", "discharge date", "discharge summary", "case sheet", "ipd no"]):
             tasks.append((extract_discharge_data, (text,), discharge_results.append))
-        elif doc_type == "Annexure V":
+            
+        # 2. Annexure V task
+        if doc_type == "Annexure V":
             tasks.append((extract_annexure_v_data, (text,), annexure_results.append))
             tasks.append((extract_bill_data, (text, filename, page_images_by_filename.get(filename)), bill_results.append))
-        elif doc_type in ["Pharmacy Bill", "Final Bill"]:
+            
+        # 3. Bill & Line Item extraction task — ONLY on actual bill/pharmacy documents
+        # Do NOT run on discharge cards, referral letters, pehchan cards, aadhaar, box photos, etc.
+        _non_bill_types = [
+            "Discharge Card", "Discharge Summary", "Aadhar Card", "ESIC e-Pehchan Card",
+            "Emergency Referral Letter", "Regularisation Letter", "Entitlement Certificate",
+            "Delay Condonation Letter", "Extension Letter", "Medicine Box Photos", "Wrappers", "Photos"
+        ]
+        _is_bill_doc = doc_type in ["Pharmacy Bill", "Final Bill", "Lab Bill", "Annexure V"]
+        _is_bill_by_filename = any(kw in filename.lower() for kw in ["medical bill", "pharmacy", "medicine", "bill", "invoice", "annexure"])
+        _is_non_bill_file = doc_type in _non_bill_types or any(kw in filename.lower() for kw in ["photo", "wrapper", "box", "referral", "card", "letter", "pehchan", "aadhar"])
+
+        if (_is_bill_doc or _is_bill_by_filename) and not _is_non_bill_file and doc_type != "Annexure V":
             tasks.append((extract_bill_data, (text, filename, page_images_by_filename.get(filename)), bill_results.append))
-        elif doc_type == "Aadhar Card":
+            
+        # 4. Aadhaar card task
+        if doc_type == "Aadhar Card" or "aadhaar" in text_lower or "unique identification" in text_lower:
             tasks.append((extract_aadhaar_data, (text,), aadhaar_results.append))
-        elif doc_type == "Lab Report":
+            
+        # 5. Lab Report investigation task
+        if doc_type in ["Lab Report", "Lab Bill"] or "lab" in text_lower or "investigation" in text_lower:
             for test in ['CBC', 'LFT', 'RFT', 'Urine R&M', 'MP/Malaria', 'Dengue', 'ECG', 'X-Ray']:
-                if test.lower() in text.lower():
-                    claim_data["investigations"].append(test)
+                if test.lower() in text_lower:
+                    if test not in claim_data["investigations"]:
+                        claim_data["investigations"].append(test)
                     
     if tasks:
         def run_tasks():
@@ -3398,12 +3355,29 @@ async def process_claims_group(
                 func, args, callback = task_item
                 res = func(*args)
                 return res, callback
-            with ThreadPoolExecutor(max_workers=min(len(tasks), 2)) as executor:
+            num_workers = min(len(tasks), max(4, os.cpu_count() or 4))
+            with ThreadPoolExecutor(max_workers=num_workers) as executor:
                 return list(executor.map(run_single_task, tasks))
                 
         task_results = await loop.run_in_executor(None, run_tasks)
         for res, callback in task_results:
             callback(res)
+
+    # Safety net: If no line items were extracted, attempt bill extraction ONLY on bill-type files
+    has_items = any(b.get("line_items") for b in bill_results if isinstance(b, dict))
+    if not has_items:
+        for filename, text, doc_type in extracted_files:
+            if not text or len(text.strip()) < 30:
+                continue
+            _is_non_bill_file = doc_type in _non_bill_types or any(kw in filename.lower() for kw in ["photo", "wrapper", "box", "referral", "card", "letter", "pehchan", "aadhar"])
+            if _is_non_bill_file:
+                continue
+            try:
+                b_info = extract_bill_data(text, filename, page_images_by_filename.get(filename))
+                if b_info and b_info.get("line_items"):
+                    bill_results.append(b_info)
+            except Exception as ex:
+                print(f"Fallback bill extraction error on {filename}: {ex}")
                 
     # 3. Process LLM Results — strict priority merge: never overwrite a valid field with Unknown
     def _safe_merge(target: dict, source: dict, keys_to_merge: list):
@@ -3884,7 +3858,7 @@ async def process_claims_group(
         'missing_documents': missing_docs,
         'critical_findings': critical_findings,
         'warnings': warnings,
-        'action_items': action_items,
+        'action_items': action_items + [msg for msg in needs_info_messages if msg not in action_items],
         'needs_info_messages': needs_info_messages,
         'analysis_date': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
         'patient_name': claim_data['patient_name'],

@@ -122,6 +122,7 @@ async def background_batch_validate(
     priority: str
 ):
     import asyncio
+    from api_extras import ACTIVE_JOBS
     try:
         def make_on_file_start(cid):
             def cb(filename):
@@ -130,9 +131,15 @@ async def background_batch_validate(
                     for f in BATCH_PROGRESS[batch_id]["files"]:
                         if f["filename"] == filename:
                             f["status"] = "processing"
+                if batch_id in ACTIVE_JOBS:
+                    ACTIVE_JOBS[batch_id]["stage_label"] = f"Processing {filename}"
+                    ACTIVE_JOBS[batch_id]["batch_progress"][cid] = "running"
             return cb
             
         async def run_claim(claim_id, file_list):
+            if batch_id in ACTIVE_JOBS:
+                ACTIVE_JOBS[batch_id]["stage_label"] = f"Validating Claim {claim_id}"
+                ACTIVE_JOBS[batch_id]["batch_progress"][claim_id] = "running"
             async with AsyncSessionLocal() as db:
                 result = await process_claims_group(
                     claim_id=claim_id,
@@ -147,18 +154,29 @@ async def background_batch_validate(
                 await db.commit()
                 
             # Mark files in this claim as done
+            verdict_val = result.get("verdict", "done")
             if batch_id in BATCH_PROGRESS:
                 file_names = {f[1] for f in file_list}
                 for f in BATCH_PROGRESS[batch_id]["files"]:
                     if f["filename"] in file_names:
                         f["status"] = "done"
-                        f["verdict"] = result.get("verdict")
+                        f["verdict"] = verdict_val
                 BATCH_PROGRESS[batch_id]["processed_claims"] += 1
                 
+            if batch_id in ACTIVE_JOBS:
+                ACTIVE_JOBS[batch_id]["batch_progress"][claim_id] = verdict_val
+                ACTIVE_JOBS[batch_id]["batch_processed"] = sum(
+                    1 for st in ACTIVE_JOBS[batch_id]["batch_progress"].values()
+                    if st not in ("queued", "running")
+                )
+
             return result
 
-        # Run all claims concurrently!
-        results = await asyncio.gather(*(run_claim(cid, fl) for cid, fl in grouped_files.items()))
+        # Run claims sequentially for optimal CPU & RAM efficiency
+        results = []
+        for cid, fl in grouped_files.items():
+            r = await run_claim(cid, fl)
+            results.append(r)
         
         # Generate Excel summary
         excel_dir = Path("exports")
@@ -193,6 +211,10 @@ async def background_batch_validate(
             BATCH_PROGRESS[batch_id]["excel_download_url"] = f"http://localhost:8000/api/batch-download/{batch_id}"
             BATCH_PROGRESS[batch_id]["current_file"] = None
             
+        if batch_id in ACTIVE_JOBS:
+            ACTIVE_JOBS[batch_id]["status"] = "completed"
+            ACTIVE_JOBS[batch_id]["stage_label"] = "Done"
+
         # Update persistent batch record to completed
         async with AsyncSessionLocal() as db_session:
             result_db = await db_session.execute(select(Batch).where(Batch.batch_id == batch_id))
@@ -217,6 +239,10 @@ async def background_batch_validate(
             BATCH_PROGRESS[batch_id]["status"] = "failed"
             BATCH_PROGRESS[batch_id]["error"] = str(e)
             BATCH_PROGRESS[batch_id]["current_file"] = None
+
+        if batch_id in ACTIVE_JOBS:
+            ACTIVE_JOBS[batch_id]["status"] = "failed"
+            ACTIVE_JOBS[batch_id]["stage_label"] = f"Error: {e}"
             
         # Update persistent batch record to failed
         async with AsyncSessionLocal() as db_session:
@@ -250,11 +276,11 @@ You will receive:
 4. A high-cost antibiotic threshold (Rs 750).
 5. A high-value device threshold (Rs 2500).
 6. A list of IV fluids to never deduct.
-7. Bed charge caps: General Ward Rs 2000/day, ICU Rs 4590/day.
+7. Bed charge caps: General Ward Rs 1500/day, ICU Rs 4590/day.
 8. A doctor consultation cap: Rs 350/visit, max 2 visits/day.
 9. A specialist consultation cap: Rs 350 total, max 1 visit per stay.
 
-=== DISPOSABLES LIST (deduct 100% unless cost > Rs 2500) ===
+=== DISPOSABLES LIST (deduct 100% unless cost > Rs 2500 OR item is on IV fluids keep list) ===
 syringe, needle, iv cannula, venflon, iv set, infusion set, three way, stopcock,
 extension tubing, urine bag, urobag, foley catheter, catheter, suction catheter,
 suction tube, oxygen mask, nebulizer mask, nebulizer kit, chest tube, nasogastric tube,
@@ -273,32 +299,33 @@ Extract admission_datetime and discharge_datetime (ISO 8601).
 - stay_days_extension_rule = total_hours / 24, round UP if remainder > 6 hours.
 - billed_calendar_days = (discharge_date - admission_date).days + 1
 
-=== RULE 2: DOCUMENT PRESENCE ===
-- referral_letter_present: true if referral letter PDF exists.
+=== RULE 2: DOCUMENT PRESENCE & EXTENSION ===
+- referral_letter_present: true if Emergency Referral Letter PDF exists.
 - extension_letter_required: true if stay_days_extension_rule > 3.
 - extension_letter_valid: requires >= 3 distinct signatures/stamps (Doctor + ESIS Officer + Medical Superintendent) AND date overlap with Day 4+ of stay.
 
 === RULE 3: PHARMACY BILLS ===
 Rule 3.i: Deduct 100% for each disposable item (unless cost > Rs 2500 OR it is an IV fluid).
-Rule 3.ii: For antibiotics > Rs 750 (admission >= 2022-01-01), check for wrapper/strip. Deduct 100% if wrapper missing.
-Rule 3.iii: Check each medicine against NPPA ceiling price (with 12% GST). Deduct excess.
+Rule 3.ii: For high-cost antibiotics > Rs 750 (admitted >= 2024-01-01), check for empty wrapper/strip photos. Deduct 100% if wrapper missing and flag NEEDS_INFO_FROM_HOSPITAL.
+Rule 3.iii: Check each medicine against NPPA ceiling price (+ 12% GST). Deduct excess over allowed rate.
 Rule 3.iv: Apply 10% blanket deduction on remaining approved pharmacy subtotal.
 
 === RULE 4: FINAL BILL CAPS ===
-Rule 4.a Bed charges: General Ward cap Rs 2000/day, ICU cap Rs 4590/day (no GST).
-Rule 4.b General consultation: cap Rs 350/visit, max 2 visits/day.
-Rule 4.c Specialist consultation: cap Rs 350, max 1 visit for entire stay.
-Rule 4.d Procedures: cap at CGHS rate table. If not found: flag UNMATCHED_PROCEDURE, do NOT deduct.
+Rule 4.a Bed charges: General Ward cap Rs 1500/day, ICU cap Rs 4590/day (no GST).
+Rule 4.b General consultation: cap Rs 350/visit, max visits = stay duration (max 2 visits/day).
+Rule 4.c Specialist consultation: cap Rs 350 total, max 1 visit for entire stay.
+Rule 4.d Procedures: cap at CGHS rate table (NABH vs Non-NABH). If not found: flag UNMATCHED_PROCEDURE, do NOT deduct, human review required.
 
 === VERDICT LOGIC ===
-- FULLY_ACCEPTED: No deductions, all documents present and valid.
-- ACCEPTED_WITH_DEDUCTION: Documents OK but some charges were reduced.
-- NEEDS_INFO_FROM_HOSPITAL: Extension letter missing/invalid, referral missing, antibiotic wrapper missing.
+- FULLY_ACCEPTED: No deductions, all required documents present and valid.
+- ACCEPTED_WITH_DEDUCTION: All required documents present, but some line charges were capped/deducted.
+- NEEDS_INFO_FROM_HOSPITAL: Extension letter missing/invalid, referral missing, antibiotic wrapper missing, or missing required document.
+- DOCTORS_REVIEW: Deduction percentage exceeds 20% or medical review requested.
 
 === OUTPUT FORMAT ===
 Return a single raw JSON object (no markdown, no prose) with fields:
 claim_id, hospital_name, accreditation, extraction_notes, admission_datetime,
-discharge_datetime, stay_days_extension_rule, billed_calendar_days, etc.
+discharge_datetime, stay_days_extension_rule, billed_calendar_days, line_items, rule_analysis, verdict, needs_info_messages.
 """
 
 # ── Local Rule-Based Validation ────────────────────────────────────────────────
@@ -468,7 +495,7 @@ def root():
 class LoginRequest(BaseModel):
     username: str
     password: str
-    role: str
+    role: str | None = None  # role is optional — we look up the real role from DB
 
 @app.post("/api/auth/login")
 async def login(
@@ -476,10 +503,10 @@ async def login(
     request: Request,
     db: AsyncSession = Depends(get_db)
 ):
+    # Only match on username + password; the DB role is the source of truth
     query = select(User).where(
         User.username == payload.username,
         User.password == payload.password,
-        User.role == payload.role
     )
     result = await db.execute(query)
     user = result.scalar_one_or_none()
@@ -495,7 +522,7 @@ async def login(
             target=None,
             result="failed",
             ip_address=ip,
-            details={"error": "Invalid credentials", "role": payload.role}
+            details={"error": "Invalid credentials"}
         )
         raise HTTPException(status_code=401, detail="Invalid credentials")
         
@@ -791,6 +818,21 @@ async def batch_validate_claims(
         "error": None
     }
     
+    from api_extras import ACTIVE_JOBS
+    ACTIVE_JOBS[batch_id] = {
+        "id": batch_id,
+        "kind": "batch",
+        "status": "running",
+        "stage_label": f"Starting batch validation ({len(grouped_files)} claim{'s' if len(grouped_files) != 1 else ''})",
+        "submitted_by": user_header,
+        "claim_id": None,
+        "zip_filename": f"{len(grouped_files)} claim(s)",
+        "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "batch_progress": {cid: "queued" for cid in grouped_files},
+        "batch_processed": 0,
+        "batch_total": len(grouped_files),
+    }
+    
     # Save batch record to persistent database
     try:
         new_batch = Batch(
@@ -837,6 +879,7 @@ async def batch_validate_claims(
 
 
 @app.get("/api/batch-download/{batch_id}")
+@app.get("/api/batches/{batch_id}/xlsx")
 async def download_batch_excel(
     batch_id: str,
     request: Request,
@@ -844,7 +887,38 @@ async def download_batch_excel(
 ):
     file_path = Path("exports") / f"{batch_id}.xlsx"
     if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Batch Excel file not found")
+        # Query DB claims for this batch and dynamically generate excel summary
+        claims_res = await db.execute(select(Claim).where(Claim.batch_id == batch_id))
+        claims = claims_res.scalars().all()
+        if not claims:
+            raise HTTPException(status_code=404, detail="Batch Excel file not found and no claims recorded for this batch")
+            
+        results = []
+        for claim in claims:
+            results.append({
+                "verification_id": claim.verification_id,
+                "claim_number": claim.claim_number,
+                "claim_id": claim.claim_number,
+                "hospital_name": claim.hospital_name,
+                "admission_date": claim.admission_date,
+                "discharge_date": claim.discharge_date,
+                "claimed_amount": float(claim.claimed_amount) if claim.claimed_amount else 0,
+                "approved_amount": float(claim.approved_amount) if claim.approved_amount else 0,
+                "deducted_amount": float(claim.deducted_amount) if claim.deducted_amount else 0,
+                "verdict": claim.verdict,
+                "rule_set": claim.rule_set,
+                "priority": claim.priority,
+                "patient_name": getattr(claim, 'patient_name', '') or 'Unknown',
+                "line_items": claim.line_items or [],
+                "flags": claim.flags or [],
+                "recommendations": claim.recommendations or [],
+                "documents_filenames": claim.documents_filenames or {},
+                "extraction_method": claim.extraction_method,
+                "extraction_errors": claim.extraction_errors or ''
+            })
+        excel_dir = Path("exports")
+        excel_dir.mkdir(exist_ok=True, parents=True)
+        generate_excel_summary(results, file_path)
         
     # Log audit event
     ip = request.client.host if request.client else "127.0.0.1"
@@ -871,9 +945,82 @@ async def download_batch_excel(
     )
 
 
+# ── Background worker for single PDF/image upload ────────────────────────────
+
+async def _run_single_pdf_claim(
+    job_id: str,
+    claim_id: str,
+    file_bytes: bytes,
+    filename: str,
+    rule_set: str,
+    hospital_name: str,
+    priority: str,
+    username: str,
+):
+    """Run PDF/image claim processing in the background so the HTTP response can return immediately."""
+    from api_extras import ACTIVE_JOBS
+    from database import AsyncSessionLocal
+    try:
+        ACTIVE_JOBS[job_id]["stage_label"] = "Extracting & validating"
+        async with AsyncSessionLocal() as db:
+            result = await process_claims_group(
+                claim_id=claim_id,
+                files_list=[(file_bytes, filename)],
+                rule_set=rule_set,
+                hospital_name=hospital_name,
+                priority=priority,
+                db=db,
+                batch_id=job_id,
+            )
+            await db.commit()
+
+        # Update batch record as completed
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(select(Batch).where(Batch.batch_id == job_id))
+            b = res.scalar_one_or_none()
+            if b:
+                verdict = result.get("verdict", "")
+                b.status = "completed"
+                b.processed_claims = 1
+                b.successful = 1 if "accepted" in verdict.lower() else 0
+                b.failed = 0
+                b.total_approved_amount = result.get("approved_amount", 0)
+                b.total_deducted_amount = result.get("deducted_amount", 0)
+                b.completed_at = datetime.datetime.now(datetime.timezone.utc)
+                from pathlib import Path as _Path
+                excel_dir = _Path("exports")
+                excel_dir.mkdir(parents=True, exist_ok=True)
+                from batch_processor import generate_excel_summary
+                generate_excel_summary([result], excel_dir / f"{job_id}.xlsx")
+                b.excel_download_url = f"http://localhost:8000/api/batches/{job_id}/xlsx"
+                await db.commit()
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        try:
+            async with AsyncSessionLocal() as db:
+                res = await db.execute(select(Batch).where(Batch.batch_id == job_id))
+                b = res.scalar_one_or_none()
+                if b:
+                    b.status = "failed"
+                    b.error = str(e)
+                    b.completed_at = datetime.datetime.now(datetime.timezone.utc)
+                    await db.commit()
+        except Exception:
+            pass
+    finally:
+        from api_extras import ACTIVE_JOBS as _AJ
+        if job_id in _AJ:
+            _AJ[job_id]["status"] = "completed"
+            _AJ[job_id]["stage_label"] = "Done"
+            _AJ[job_id]["batch_processed"] = 1
+
+
 # ── Single Claim Upload Endpoint ────────────────────────────────────────────
 
 @app.post("/api/upload-claim")
+
 async def upload_claim(
     background_tasks: BackgroundTasks,
     request: Request,
@@ -992,6 +1139,21 @@ async def upload_claim(
                 "results": [],
                 "excel_download_url": None,
                 "error": None
+            }
+            
+            from api_extras import ACTIVE_JOBS
+            ACTIVE_JOBS[batch_id] = {
+                "id": batch_id,
+                "kind": "batch" if len(grouped_files) > 1 else "single",
+                "status": "running",
+                "stage_label": "Starting validation",
+                "submitted_by": user_header,
+                "claim_id": claim_id if len(grouped_files) == 1 else None,
+                "zip_filename": file.filename,
+                "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "batch_progress": {cid: "queued" for cid in grouped_files},
+                "batch_processed": 0,
+                "batch_total": len(grouped_files),
             }
             
             # Save batch record to persistent database
@@ -1311,7 +1473,7 @@ async def upload_claim(
 
                 # Calculate item totals
                 excel_total_items = sum(it["claimed"] for it in pharmacy_items) + sum(it["claimed"] for it in lab_items)
-                claimed_amount = db_claimed_amount if db_claimed_amount > excel_total_items else excel_total_items
+                claimed_amount = excel_total_items
                 
                 # Standard documents checklist
                 documents = {
@@ -1596,24 +1758,50 @@ async def upload_claim(
                 }
 
         else:
-            # Handle standard single PDF or image upload
+            # Handle standard single PDF or image upload — run asynchronously so the
+            # HTTP response returns immediately (avoids browser timeout on large PDFs).
             ext = file.filename.split('.')[-1].lower()
             if ext not in ['pdf', 'png', 'jpg', 'jpeg']:
                 raise HTTPException(status_code=400, detail="Unsupported file format. Please upload ZIP, Excel, PDF, or image.")
-                
-            # Process as a group
-            result = await process_claims_group(
-                claim_id=claim_id,
-                files_list=[(file_bytes, file.filename)],
-                rule_set=rule_set,
-                hospital_name=hospital_name,
-                priority=priority,
-                db=db
-            )
-            
-            await db.commit()
-            
-            # Log audit
+
+            # Generate a unique job / batch ID for tracking
+            job_id = f"VFY-{datetime.date.today().strftime('%Y%m%d')}-{claim_id}-{uuid.uuid4().hex[:4].upper()}"
+
+            # Register in ACTIVE_JOBS so the Running page can track progress
+            from api_extras import ACTIVE_JOBS
+            ACTIVE_JOBS[job_id] = {
+                "id": job_id,
+                "kind": "single",
+                "status": "running",
+                "stage_label": "Queued",
+                "submitted_by": user_header,
+                "claim_id": claim_id,
+                "zip_filename": file.filename,
+                "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "batch_progress": {},
+                "batch_processed": 0,
+                "batch_total": 1,
+            }
+
+            # Save a batch record so the job appears in the DB
+            try:
+                new_batch = Batch(
+                    batch_id=job_id,
+                    status="processing",
+                    total_files=1,
+                    processed_claims=0,
+                    rule_set=rule_set,
+                    priority=priority,
+                    hospital_name=hospital_name or "Unknown Hospital",
+                    started_at=datetime.datetime.now(datetime.timezone.utc)
+                )
+                db.add(new_batch)
+                await db.commit()
+            except Exception as e:
+                print(f"Error persisting single-PDF batch record: {e}")
+                await db.rollback()
+
+            # Log audit before handing off to background
             await log_audit_event(
                 db,
                 username=user_header,
@@ -1621,16 +1809,29 @@ async def upload_claim(
                 target=claim_id,
                 result="success",
                 ip_address=ip,
-                details={"file": file.filename}
+                details={"file": file.filename, "job_id": job_id}
             )
-            
+
+            # Fire-and-forget background task
+            import asyncio
+            asyncio.create_task(_run_single_pdf_claim(
+                job_id=job_id,
+                claim_id=claim_id,
+                file_bytes=file_bytes,
+                filename=file.filename,
+                rule_set=rule_set,
+                hospital_name=hospital_name,
+                priority=priority,
+                username=user_header,
+            ))
+
+            # Return immediately — frontend navigates to Running page
             return {
-                "verification_id": result["verification_id"],
-                "extraction_method": "OCR + LLM Grouped (Single)",
-                "extraction_pages": 1,
-                **result
+                "status": "started",
+                "job_id": job_id,
+                "claim_id": claim_id,
             }
-            
+
     except HTTPException:
         raise
     except Exception as e:

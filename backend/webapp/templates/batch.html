@@ -79,6 +79,7 @@
         <th>Started (IST)</th>
         <th>Finished (IST)</th>
         <th>Time taken</th>
+        <th>Status</th>
         <th>Claims</th>
         <th>Executed by</th>
         <th>Download</th>
@@ -95,6 +96,7 @@
         <td class="muted small">{{ b.started_at | ist }}</td>
         <td class="muted small">{{ b.finished_at | ist }}</td>
         <td class="muted small">{{ b.duration_seconds | duration }}</td>
+        <td><span class="job-status badge-ok">Completed</span></td>
         <td>{{ b.claims_completed }} / {{ b.batch_total or '?' }}</td>
         <td class="muted small">{{ b.submitted_by }}</td>
         <td>

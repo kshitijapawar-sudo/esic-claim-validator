@@ -585,6 +585,42 @@ async def get_verdict(vid: str, db: AsyncSession = Depends(get_db)):
     elif ext_method and ('fallback' in ext_method.lower() or 'regex' in ext_method.lower()):
         notes += " Gemini fallback occurred."
 
+    # Build needs_info_reasons from recommendations, flags, and rule_analysis
+    needs_info = []
+    raw_recs = c.recommendations or []
+    if isinstance(raw_recs, str):
+        try: raw_recs = json.loads(raw_recs)
+        except Exception: raw_recs = [raw_recs]
+    if isinstance(raw_recs, list):
+        for rec in raw_recs:
+            if isinstance(rec, str) and rec.strip():
+                needs_info.append({"rule": "Action Required", "reason": rec.strip()})
+
+    raw_flags = c.flags or []
+    if isinstance(raw_flags, str):
+        try: raw_flags = json.loads(raw_flags)
+        except Exception: raw_flags = [raw_flags]
+    if isinstance(raw_flags, list):
+        for flag in raw_flags:
+            if isinstance(flag, str) and flag.strip():
+                if not any(ni["reason"] == flag.strip() for ni in needs_info):
+                    needs_info.append({"rule": "Flag", "reason": flag.strip()})
+
+    raw_rules = c.rule_analysis or {}
+    if isinstance(raw_rules, str):
+        try: raw_rules = json.loads(raw_rules)
+        except Exception: raw_rules = {}
+    if isinstance(raw_rules, dict):
+        for key, rd in raw_rules.items():
+            if isinstance(rd, dict):
+                st = str(rd.get("status", "")).upper()
+                if st in ("FAIL", "PENDING", "REVIEW", "NEEDS_INFO"):
+                    detail = rd.get("details") or rd.get("message") or ""
+                    if detail and detail.strip():
+                        r_text = detail.strip()
+                        if not any(ni["reason"] == r_text for ni in needs_info):
+                            needs_info.append({"rule": key.replace("_", " "), "reason": r_text})
+
     return {
         "verification": {
             "verification_id": c.verification_id,
@@ -628,7 +664,7 @@ async def get_verdict(vid: str, db: AsyncSession = Depends(get_db)):
             "documents_present": docs_present,
             "deductions": deductions,
             "rule_results": rule_results,
-            "needs_info_reasons": [],
+            "needs_info_reasons": needs_info,
             "extraction_notes": notes,
         },
         "claim_id": c.claim_number,
@@ -646,29 +682,83 @@ async def verdict_csv(vid: str, db: AsyncSession = Depends(get_db)):
 
     output = io.StringIO()
     w = csv.writer(output)
+    
+    # 1. Verification Summary Section
+    w.writerow(["=== VERIFICATION SUMMARY ==="])
     w.writerow(["Field", "Value"])
-    w.writerow(["Verification ID", c.verification_id])
-    w.writerow(["Claim Number", c.claim_number])
-    w.writerow(["Hospital", c.hospital_name])
-    w.writerow(["Admission Date", c.admission_date])
-    w.writerow(["Discharge Date", c.discharge_date])
-    w.writerow(["Verdict", c.verdict])
-    w.writerow(["Claimed Amount", c.claimed_amount])
-    w.writerow(["Approved Amount", c.approved_amount])
-    w.writerow(["Deducted Amount", c.deducted_amount])
-    w.writerow(["Summary", c.summary])
-    w.writerow([])
-    w.writerow(["Line Items"])
-    w.writerow(["Description", "Claimed", "Approved", "Deducted", "Reason"])
-    for li in (c.line_items or []):
-        if isinstance(li, dict):
-            w.writerow([
-                li.get("description", ""),
-                li.get("claimed", 0),
-                li.get("approved", 0),
-                li.get("deducted", 0),
-                li.get("reason", ""),
-            ])
+    w.writerow(["Verification ID", c.verification_id or "N/A"])
+    w.writerow(["Claim ID", c.claim_number or "N/A"])
+    w.writerow(["Patient Name", getattr(c, "patient_name", "Unknown") or "Unknown"])
+    w.writerow(["Hospital Name", c.hospital_name or "Unknown"])
+    w.writerow(["Admission Date", c.admission_date or "Unknown"])
+    w.writerow(["Discharge Date", c.discharge_date or "Unknown"])
+    w.writerow(["Ward", getattr(c, "ward", "General") or "General"])
+    w.writerow(["Primary Diagnosis", getattr(c, "primary_diagnosis", "Unknown") or "Unknown"])
+    w.writerow(["Verdict", c.verdict or "N/A"])
+    w.writerow(["Claimed Amount (Rs)", c.claimed_amount or 0.0])
+    w.writerow(["Approved Amount (Rs)", c.approved_amount or 0.0])
+    w.writerow(["Deducted Amount (Rs)", c.deducted_amount or 0.0])
+    w.writerow(["Extraction Method", c.extraction_method or "N/A"])
+    
+    # 2. Action Items & Needs Info Reasons Section
+    raw_recs = c.recommendations or []
+    if isinstance(raw_recs, str):
+        try: raw_recs = json.loads(raw_recs)
+        except Exception: raw_recs = [raw_recs]
+    if not isinstance(raw_recs, list): raw_recs = []
+
+    raw_flags = c.flags or []
+    if isinstance(raw_flags, str):
+        try: raw_flags = json.loads(raw_flags)
+        except Exception: raw_flags = [raw_flags]
+    if not isinstance(raw_flags, list): raw_flags = []
+
+    all_reasons = [r for r in raw_recs if isinstance(r, str) and r.strip()] + [f for f in raw_flags if isinstance(f, str) and f.strip()]
+    if all_reasons:
+        w.writerow([])
+        w.writerow(["=== ACTION REQUIRED / REASONS ==="])
+        w.writerow(["No.", "Reason / Required Action"])
+        for idx, r_msg in enumerate(all_reasons, 1):
+            w.writerow([idx, r_msg])
+
+    # 3. Rule Analysis Results Section
+    rule_analysis = c.rule_analysis or {}
+    if isinstance(rule_analysis, str):
+        try: rule_analysis = json.loads(rule_analysis)
+        except Exception: rule_analysis = {}
+    if rule_analysis and isinstance(rule_analysis, dict):
+        w.writerow([])
+        w.writerow(["=== RULE EVALUATION MATRIX ==="])
+        w.writerow(["Rule Code", "Status", "Message / Details", "Deduction (Rs)"])
+        for r_code, r_data in rule_analysis.items():
+            if isinstance(r_data, dict):
+                st = r_data.get("status", "N/A")
+                msg = r_data.get("message") or r_data.get("details") or ""
+                ded = r_data.get("deduction", 0.0)
+                w.writerow([r_code, st, msg, ded])
+
+    # 4. Itemized Line Items & Deductions Section
+    line_items = c.line_items or []
+    if isinstance(line_items, str):
+        try: line_items = json.loads(line_items)
+        except Exception: line_items = []
+    if line_items and isinstance(line_items, list):
+        w.writerow([])
+        w.writerow(["=== ITEMIZED LINE AUDIT ==="])
+        w.writerow(["Line Description", "Claimed (Rs)", "Approved (Rs)", "Deducted (Rs)", "Rule Code", "Deduction Reason / Audit Note"])
+        for li in line_items:
+            if isinstance(li, dict):
+                c_val = float(li.get("claimed", 0.0) or 0.0)
+                a_val = float(li.get("approved", 0.0) or 0.0)
+                d_val = float(li.get("deducted", c_val - a_val) or 0.0)
+                w.writerow([
+                    li.get("description", ""),
+                    c_val,
+                    a_val,
+                    d_val,
+                    li.get("rule", "N/A"),
+                    li.get("reason", "")
+                ])
 
     csv_bytes = output.getvalue().encode("utf-8-sig")
     return StreamingResponse(

@@ -12,3 +12,5 @@ pandas>=2.0.0
 numpy>=1.24.0
 Pillow>=10.0.0
 pytesseract>=0.3.10
+orjson>=3.10.0
+rapidfuzz>=3.0.0
